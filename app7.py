@@ -78,35 +78,52 @@ DEFAULT_COMPANY_INFO = {
 def _get_pocket_config() -> tuple[str, str]:
     """
     st.secrets から API キーとベース URL を取得する。
+    [ATPOCKET_API_TOKEN] テーブル内の api_key / base_url にも対応。
     """
     api_key = ""
     base_url = DEFAULT_POCKET_BASE_URL
 
     try:
-        for k in ("POCKET_API_KEY_51", "ATPOCKET_API_TOKEN_51"):
-            if k in st.secrets and st.secrets[k]:
-                api_key = str(st.secrets[k]).strip()
-                break
-
-        if not api_key and "pocket" in st.secrets:
-            p_sec = st.secrets["pocket"]
-            if isinstance(p_sec, dict):
-                for pk in ("api_key_51", "api_key", "API_KEY"):
-                    if p_sec.get(pk):
-                        api_key = str(p_sec.get(pk)).strip()
-                        break
+        token_sec = st.secrets.get("ATPOCKET_API_TOKEN")
+        if isinstance(token_sec, dict):
+            api_key = str(
+                token_sec.get("api_key")
+                or token_sec.get("API_KEY")
+                or token_sec.get("token")
+                or ""
+            ).strip()
+            sec_base = str(
+                token_sec.get("base_url") or token_sec.get("BASE_URL") or ""
+            ).strip()
+            if sec_base:
+                base_url = sec_base
+        elif token_sec:
+            api_key = str(token_sec).strip()
 
         if not api_key:
-            for k in (
-                "ATPOCKET_API_TOKEN",
-                "POCKET_API_KEY",
-                "AT_POCKET_API_KEY",
-            ):
-                if k in st.secrets and st.secrets[k]:
-                    api_key = str(st.secrets[k]).strip()
+            for k in ("POCKET_API_KEY_51", "ATPOCKET_API_TOKEN_51"):
+                v = st.secrets.get(k)
+                if isinstance(v, dict):
+                    api_key = str(v.get("api_key") or v.get("token") or "").strip()
+                elif v:
+                    api_key = str(v).strip()
+                if api_key:
                     break
 
-        if "pocket" in st.secrets and isinstance(st.secrets["pocket"], dict):
+        if not api_key and isinstance(st.secrets.get("pocket"), dict):
+            p_sec = st.secrets["pocket"]
+            for pk in ("api_key_51", "api_key", "API_KEY", "token"):
+                if p_sec.get(pk):
+                    api_key = str(p_sec.get(pk)).strip()
+                    break
+
+        if not api_key:
+            for k in ("POCKET_API_KEY", "AT_POCKET_API_KEY"):
+                if st.secrets.get(k):
+                    api_key = str(st.secrets.get(k)).strip()
+                    break
+
+        if isinstance(st.secrets.get("pocket"), dict):
             b_from_sec = (
                 st.secrets["pocket"].get("base_url")
                 or st.secrets["pocket"].get("BASE_URL")
@@ -115,8 +132,8 @@ def _get_pocket_config() -> tuple[str, str]:
             if str(b_from_sec).strip():
                 base_url = str(b_from_sec).strip()
 
-        if "ATPOCKET_BASE_URL" in st.secrets and st.secrets["ATPOCKET_BASE_URL"]:
-            base_url = str(st.secrets["ATPOCKET_BASE_URL"]).strip()
+        if st.secrets.get("ATPOCKET_BASE_URL"):
+            base_url = str(st.secrets.get("ATPOCKET_BASE_URL")).strip()
     except Exception:
         pass
 
