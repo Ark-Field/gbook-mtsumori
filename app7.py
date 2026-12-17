@@ -1160,7 +1160,7 @@ def main():
     if not check_password():
         return
 
-    st.title("📑 見積書作成システム（A4縦・APPID: 51）")
+    st.title("📑 見積書作成")
 
     url_no = st.query_params.get("no", "")
 
