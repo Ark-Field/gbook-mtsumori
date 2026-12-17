@@ -82,7 +82,7 @@ ESTIMATE_TOTAL_FIELD = "field-37"    # 見積合計金額
 REMARKS_FIELD = "field-38"           # 備考
 
 ROWS_PER_PAGE = 18
-DETAIL_ROW_HEIGHT_MM = 8.0
+DETAIL_ROW_HEIGHT_MM = 7.6
 REMARKS_BOX_HEIGHT_MM = 30.0
 TAX_NOTE_TEXT = "税別※消費税は含まれておりません"
 
@@ -204,6 +204,43 @@ def fmt_num_or_raw(val_str, prefix: str = "") -> str:
         return f"{prefix}{num:,}"
     formatted = f"{num:,.2f}".rstrip("0").rstrip(".")
     return f"{prefix}{formatted}"
+
+
+def calc_detail_totals(rows: list[dict]) -> dict:
+    """明細行の頁数・台数・金額の合計を算出する。"""
+    pages_sum = 0.0
+    forms_sum = 0.0
+    amount_sum = 0.0
+    has_pages = False
+    has_forms = False
+    has_amount = False
+
+    for r in rows:
+        p = parse_number(r.get("pages", ""))
+        if isinstance(p, (int, float)):
+            pages_sum += float(p)
+            has_pages = True
+
+        f = parse_number(r.get("forms", ""))
+        if isinstance(f, (int, float)):
+            forms_sum += float(f)
+            has_forms = True
+
+        a = parse_number(r.get("amount", ""))
+        if isinstance(a, (int, float)):
+            amount_sum += float(a)
+            has_amount = True
+
+    def _normalize_sum(val: float, has_any: bool):
+        if not has_any:
+            return None
+        return int(val) if float(val).is_integer() else round(val, 2)
+
+    return {
+        "pages": _normalize_sum(pages_sum, has_pages),
+        "forms": _normalize_sum(forms_sum, has_forms),
+        "amount": _normalize_sum(amount_sum, has_amount),
+    }
 
 
 def _pick_first_nonzero_or_present(*candidates) -> str:
@@ -429,6 +466,7 @@ def normalize_estimate_record(rec: dict) -> dict:
     spec_pages = clean_val(rec.get(SPEC_PAGES_FIELD, ""))
 
     details = _get_detail_rows(rec)
+    detail_totals = calc_detail_totals(details)
 
     unit_book_price = clean_val(rec.get(UNIT_BOOK_PRICE_FIELD, ""))
     estimate_amount = _pick_first_nonzero_or_present(
@@ -466,6 +504,7 @@ def normalize_estimate_record(rec: dict) -> dict:
         "spec_copies": spec_copies,
         "spec_pages": spec_pages,
         "details": details,
+        "detail_totals": detail_totals,
         "unit_book_price": unit_book_price,
         "estimate_amount": estimate_amount,
         "add_items": add_items,
@@ -475,7 +514,7 @@ def normalize_estimate_record(rec: dict) -> dict:
 
 
 # ==========================================
-# 5. PDF 生成（ReportLab：A4縦・18行×8mm・次ページ繰越・備考3cm）
+# 5. PDF 生成（ReportLab：A4縦・明細下に頁数/台数/金額合計・次ページ繰越・備考3cm）
 # ==========================================
 def draw_estimate_page(
     c,
@@ -607,8 +646,8 @@ def draw_estimate_page(
         c.drawCentredString(sx + sw / 2, spec_top - spec_h + 2.0 * mm, s_val[:20])
         sx += sw
 
-    tbl_top = spec_top - spec_h - 2.5 * mm
-    tbl_hdr_h = 6.0 * mm
+    tbl_top = spec_top - spec_h - 2.2 * mm
+    tbl_hdr_h = 5.8 * mm
     row_h = DETAIL_ROW_HEIGHT_MM * mm
 
     d_cols = [
@@ -658,7 +697,7 @@ def draw_estimate_page(
             dr = page_rows[r_idx]
             mid_y = y_bot + (row_h - 2.6 * mm) / 2
             c.setFillColor(ink)
-            c.setFont(FONT_NAME, 8.0)
+            c.setFont(FONT_NAME, 7.9)
             c.drawString(col_x[0] + 2.0 * mm, mid_y, dr["item"][:28])
             c.drawRightString(
                 col_x[1] + d_cols[1][1] - 2.0 * mm, mid_y, fmt_num_or_raw(dr["pages"])
@@ -671,21 +710,56 @@ def draw_estimate_page(
                 mid_y,
                 fmt_num_or_raw(dr["unit_price"]),
             )
-            c.setFont(BOLD_FONT_NAME, 8.2)
+            c.setFont(BOLD_FONT_NAME, 8.0)
             c.drawRightString(
                 col_x[4] + d_cols[4][1] - 2.0 * mm, mid_y, fmt_num_or_raw(dr["amount"])
             )
-            c.setFont(FONT_NAME, 7.6)
+            c.setFont(FONT_NAME, 7.5)
             c.drawString(col_x[5] + 2.0 * mm, mid_y, dr["note"][:24])
 
         curr_y = y_bot
 
-    bot_area_top = curr_y - 2.5 * mm
+    # 明細テーブル直下：頁数・台数・金額の合計行
+    sum_row_h = 6.2 * mm
+    sum_y_bot = curr_y - sum_row_h
+    c.setFillColor(soft_blue)
+    c.rect(margin_x, sum_y_bot, usable_w, sum_row_h, fill=1, stroke=0)
+    c.setStrokeColor(navy)
+    c.setLineWidth(0.8)
+    c.rect(margin_x, sum_y_bot, usable_w, sum_row_h)
+
+    c.setStrokeColor(slate_line)
+    c.setLineWidth(0.4)
+    for i in range(1, len(d_cols)):
+        c.line(col_x[i], curr_y, col_x[i], sum_y_bot)
+
+    dtot = est.get("detail_totals", {})
+    mid_sum_y = sum_y_bot + (sum_row_h - 2.6 * mm) / 2
+    c.setFillColor(ink)
+    c.setFont(BOLD_FONT_NAME, 7.8)
+    c.drawRightString(col_x[1] - 2.0 * mm, mid_sum_y, "明細合計")
+
+    if is_last_page:
+        p_txt = fmt_num_or_raw(dtot.get("pages")) if dtot.get("pages") is not None else "—"
+        f_txt = fmt_num_or_raw(dtot.get("forms")) if dtot.get("forms") is not None else "—"
+        a_txt = fmt_num_or_raw(dtot.get("amount")) if dtot.get("amount") is not None else "—"
+    else:
+        p_txt = "（次頁）"
+        f_txt = "（次頁）"
+        a_txt = "（次頁）"
+
+    c.drawRightString(col_x[1] + d_cols[1][1] - 2.0 * mm, mid_sum_y, p_txt)
+    c.drawRightString(col_x[2] + d_cols[2][1] - 2.0 * mm, mid_sum_y, f_txt)
+    c.drawRightString(col_x[4] + d_cols[4][1] - 2.0 * mm, mid_sum_y, a_txt)
+
+    curr_y = sum_y_bot
+
+    bot_area_top = curr_y - 2.2 * mm
     left_w = 104 * mm
     right_w = usable_w - left_w - 3 * mm
     right_x = margin_x + left_w + 3 * mm
 
-    sub_box_h = 12.0 * mm
+    sub_box_h = 11.5 * mm
     sub_y_bot = bot_area_top - sub_box_h
     c.setFillColor(soft_blue)
     c.rect(margin_x, sub_y_bot, left_w, sub_box_h, fill=1, stroke=0)
@@ -696,29 +770,29 @@ def draw_estimate_page(
 
     c.setFillColor(navy)
     c.setFont(BOLD_FONT_NAME, 7.3)
-    c.drawString(margin_x + 2.0 * mm, bot_area_top - 3.8 * mm, "小計 単価（1冊単価）")
+    c.drawString(margin_x + 2.0 * mm, bot_area_top - 3.6 * mm, "小計 単価（1冊単価）")
     c.drawString(
         margin_x + left_w / 2 + 2.0 * mm,
-        bot_area_top - 3.8 * mm,
+        bot_area_top - 3.6 * mm,
         "1冊単価×部数＝見積金額",
     )
 
     c.setFillColor(ink)
-    c.setFont(BOLD_FONT_NAME, 9.5)
+    c.setFont(BOLD_FONT_NAME, 9.2)
     c.drawRightString(
         margin_x + left_w / 2 - 2.5 * mm,
-        sub_y_bot + 2.2 * mm,
+        sub_y_bot + 2.0 * mm,
         fmt_num_or_raw(est["unit_book_price"], "¥") if is_last_page else "（次頁）",
     )
     c.drawRightString(
         margin_x + left_w - 2.5 * mm,
-        sub_y_bot + 2.2 * mm,
+        sub_y_bot + 2.0 * mm,
         fmt_num_or_raw(est["estimate_amount"], "¥") if is_last_page else "（次頁）",
     )
 
     # 備考欄（文字色：黒 ink）
     rem_h = REMARKS_BOX_HEIGHT_MM * mm
-    rem_y_bot = sub_y_bot - 2.0 * mm - rem_h
+    rem_y_bot = sub_y_bot - 1.8 * mm - rem_h
     rem_hdr_h = 5.0 * mm
 
     c.setFillColor(soft_blue)
@@ -756,7 +830,7 @@ def draw_estimate_page(
 
     # 追加項目①〜③（文字色：黒 ink）
     add_labels = ["追加項目①", "追加項目②", "追加項目③"]
-    add_row_h = 7.0 * mm
+    add_row_h = 6.8 * mm
     add_name_w = right_w * 0.56
 
     r_curr_y = bot_area_top
@@ -772,19 +846,19 @@ def draw_estimate_page(
 
         c.setFillColor(ink)
         c.setFont(BOLD_FONT_NAME, 7.2)
-        c.drawString(right_x + 1.5 * mm, y_b + 4.3 * mm, add_labels[i_a])
+        c.drawString(right_x + 1.5 * mm, y_b + 4.2 * mm, add_labels[i_a])
         c.setFont(FONT_NAME, 7.6)
-        c.drawString(right_x + 1.5 * mm, y_b + 1.2 * mm, a_name[:22])
+        c.drawString(right_x + 1.5 * mm, y_b + 1.1 * mm, a_name[:22])
 
         c.setFont(BOLD_FONT_NAME, 8.2)
         c.drawRightString(
             right_x + right_w - 2.0 * mm,
-            y_b + 2.2 * mm,
+            y_b + 2.1 * mm,
             fmt_num_or_raw(a_amt, "¥") if is_last_page else "—",
         )
         r_curr_y = y_b
 
-    tot_h = 12.5 * mm
+    tot_h = 12.0 * mm
     tot_y_bot = r_curr_y - 1.5 * mm - tot_h
     c.setFillColor(soft_blue)
     c.rect(right_x, tot_y_bot, right_w, tot_h, fill=1, stroke=0)
@@ -794,18 +868,18 @@ def draw_estimate_page(
 
     c.setFillColor(navy)
     c.setFont(BOLD_FONT_NAME, 8.2)
-    c.drawString(right_x + 2.5 * mm, tot_y_bot + tot_h - 4.2 * mm, "見積合計金額")
+    c.drawString(right_x + 2.5 * mm, tot_y_bot + tot_h - 4.0 * mm, "見積合計金額")
 
     c.setFont(BOLD_FONT_NAME, 12.0)
     c.drawRightString(
         right_x + right_w - 2.5 * mm,
-        tot_y_bot + 2.2 * mm,
+        tot_y_bot + 2.0 * mm,
         fmt_num_or_raw(est["estimate_total"], "¥") if is_last_page else "（次頁）",
     )
 
     c.setFillColor(navy)
     c.setFont(BOLD_FONT_NAME, 7.8)
-    c.drawRightString(right_x + right_w, tot_y_bot - 4.2 * mm, TAX_NOTE_TEXT)
+    c.drawRightString(right_x + right_w, tot_y_bot - 4.0 * mm, TAX_NOTE_TEXT)
 
 
 def generate_estimate_pdf_bytes(estimates: list[dict], company_info: dict) -> bytes:
@@ -836,7 +910,7 @@ def generate_estimate_pdf_bytes(estimates: list[dict], company_info: dict) -> by
 
 
 # ==========================================
-# 6. Excel 生成（OpenPyXL：A4縦・18行×8mm・次ページ繰越・備考3cm）
+# 6. Excel 生成（OpenPyXL：A4縦・明細下に頁数/台数/金額合計・次ページ繰越・備考3cm）
 # ==========================================
 def build_estimate_excel_block(
     ws,
@@ -962,7 +1036,28 @@ def build_estimate_excel_block(
                 set_cell(rr, col_idx, val=nv if nv is not None else dr[key_n], font=font_black_bold if col_idx == 5 else font_reg, num_format=fmt_str, alignment=Alignment(horizontal="right", vertical="center"))
             set_cell(rr, 6, val=dr["note"], font=font_small, alignment=Alignment(horizontal="left", vertical="center"))
 
-    bot_top = hdr_r + ROWS_PER_PAGE + 1
+    # 明細テーブル直下：頁数・台数・金額の合計行
+    dtot_r = hdr_r + ROWS_PER_PAGE + 1
+    ws.row_dimensions[dtot_r].height = 18
+    dtot = est.get("detail_totals", {})
+    for cc in range(1, 7):
+        set_cell(
+            dtot_r, cc,
+            font=font_black_bold,
+            fill=fill_soft,
+            border=Border(top=thin, bottom=med, left=med if cc == 1 else thin, right=med if cc == 6 else thin),
+        )
+    set_cell(dtot_r, 1, val="明細合計", font=font_black_bold, fill=fill_soft, alignment=Alignment(horizontal="right", vertical="center"))
+
+    for col_i, key_t in [(2, "pages"), (3, "forms"), (5, "amount")]:
+        val_t = dtot.get(key_t)
+        if is_last_page:
+            fmt_t = "#,##0" if isinstance(val_t, int) else ("#,##0.##" if isinstance(val_t, float) else None)
+            set_cell(dtot_r, col_i, val=val_t, font=font_black_bold, fill=fill_soft, num_format=fmt_t, alignment=Alignment(horizontal="right", vertical="center"))
+        else:
+            set_cell(dtot_r, col_i, val="（次頁）", font=font_black_bold, fill=fill_soft, alignment=Alignment(horizontal="right", vertical="center"))
+
+    bot_top = dtot_r + 1
     ws.row_dimensions[bot_top].height = 14
     ws.row_dimensions[bot_top + 1].height = 18
 
