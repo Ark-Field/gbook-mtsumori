@@ -432,6 +432,12 @@ def get_query_param_no() -> str:
         return ""
 
 
+def _sync_main_search_input():
+    st.session_state["estimate_no_search"] = st.session_state.get(
+        "main_estimate_no_input", ""
+    )
+
+
 # ==========================================
 # 5. PDF 生成（ReportLab：A4縦・18行×8mm・次ページ繰越・備考3cm）
 # ==========================================
@@ -457,7 +463,6 @@ def draw_estimate_page(
     zebra_bg = colors.HexColor("#F8FAFC")
     ink = colors.HexColor("#0F172A")
 
-    # タイトル＆見積番号・見積日・ページ番号
     c.setFillColor(navy)
     c.setFont(BOLD_FONT_NAME, 17)
     c.drawCentredString(page_w / 2, top_y - 6 * mm, "御 見 積 書")
@@ -474,7 +479,6 @@ def draw_estimate_page(
     c.setFont(FONT_NAME, 7.5)
     c.drawRightString(page_w - margin_x, top_y - 7.5 * mm, f"Page {page_idx} / {total_pages}")
 
-    # 上段左：顧客名・担当者様
     cust_y = top_y - 16 * mm
     c.setFillColor(ink)
     c.setFont(BOLD_FONT_NAME, 12.5)
@@ -490,7 +494,6 @@ def draw_estimate_page(
     c.setFont(FONT_NAME, 8.0)
     c.drawString(margin_x, cust_y - 12.5 * mm, "下記の通り御見積申し上げます。")
 
-    # 上段右：会社名（見積作成者）
     comp_x = margin_x + usable_w - 72 * mm
     c.setFillColor(navy)
     c.setFont(BOLD_FONT_NAME, 10.5)
@@ -506,7 +509,6 @@ def draw_estimate_page(
     if company_info.get("tel"):
         c.drawString(comp_x, cust_y - 10.0 * mm, company_info["tel"])
 
-    # 書名表2段組（書名① field-6 ／ 書名② field-7）
     title_box_top = top_y - 31.5 * mm
     title_row_h = 6.5 * mm
     label_w = 18 * mm
@@ -536,7 +538,6 @@ def draw_estimate_page(
         c.setFont(BOLD_FONT_NAME, 9.0)
         c.drawString(margin_x + label_w + 2.5 * mm, y_bot + 2.0 * mm, txt_t[:58])
 
-    # 仕様帯（判型｜品種｜綴方｜部数｜総頁数）
     spec_top = title_box_top - title_row_h * 2 - 2.0 * mm
     spec_h = 11.5 * mm
     spec_cols = [
@@ -570,7 +571,6 @@ def draw_estimate_page(
         c.drawCentredString(sx + sw / 2, spec_top - spec_h + 2.0 * mm, s_val[:20])
         sx += sw
 
-    # 明細テーブル（field-16：18行・各行高さ 8mm）
     tbl_top = spec_top - spec_h - 2.5 * mm
     tbl_hdr_h = 6.0 * mm
     row_h = DETAIL_ROW_HEIGHT_MM * mm
@@ -644,7 +644,6 @@ def draw_estimate_page(
 
         curr_y = y_bot
 
-    # 下段：単価（1冊単価）・見積金額・追加項目①〜③・見積合計金額・備考（高さ3cm）
     bot_area_top = curr_y - 2.5 * mm
     left_w = 104 * mm
     right_w = usable_w - left_w - 3 * mm
@@ -681,7 +680,6 @@ def draw_estimate_page(
         fmt_num_or_raw(est["estimate_amount"], "¥") if is_last_page else "（次頁）",
     )
 
-    # 備考（field-38）高さ 3cm（30mm）確保
     rem_h = REMARKS_BOX_HEIGHT_MM * mm
     rem_y_bot = sub_y_bot - 2.0 * mm - rem_h
     rem_hdr_h = 5.0 * mm
@@ -719,7 +717,6 @@ def draw_estimate_page(
             r_txt,
         )
 
-    # 右側：追加項目①〜③ ＋ 見積合計金額 ＋ 税別注記
     add_labels = ["追加項目①", "追加項目②", "追加項目③"]
     add_row_h = 7.0 * mm
     add_name_w = right_w * 0.56
@@ -1324,9 +1321,16 @@ def main():
 
     st.title("📑 見積書作成システム（A4縦・APPID: 51）")
 
+    # ウィジェット描画前にリセットフラグを処理（StreamlitAPIException 防止）
+    if st.session_state.get("_reset_no_search", False):
+        st.session_state["estimate_no_search"] = ""
+        st.session_state["_reset_no_search"] = False
+
     qp_no = get_query_param_no()
     if "estimate_no_search" not in st.session_state:
         st.session_state["estimate_no_search"] = qp_no
+
+    current_search_no = clean_val(st.session_state.get("estimate_no_search", ""))
 
     with st.sidebar:
         st.header("🔎 見積番号検索（完全一致）")
@@ -1338,7 +1342,7 @@ def main():
         if qp_no:
             st.caption(f"URLパラメータ検出：`?no={qp_no}`")
         if st.button("検索クリア（全件表示）", use_container_width=True):
-            st.session_state["estimate_no_search"] = ""
+            st.session_state["_reset_no_search"] = True
             st.rerun()
 
         st.divider()
@@ -1370,21 +1374,23 @@ def main():
         st.warning("APPID: 51 から取得できる見積レコードがありません。")
         return
 
-    search_no = clean_val(st.session_state.get("estimate_no_search", ""))
+    # サイドバー入力後の最新値を取得
+    search_no = clean_val(st.session_state.get("estimate_no_search", current_search_no))
     matched_estimates = filter_exact_estimate_no(all_estimates, search_no)
 
     st.markdown("### 📋 見積レコード選択")
     col_s1, col_s2 = st.columns([2, 3])
     with col_s1:
-        typed_no = st.text_input(
+        st.text_input(
             "見積番号（field-2）完全一致で絞り込み（空欄＝全件）",
             value=search_no,
             key="main_estimate_no_input",
             placeholder="見積番号を入力",
+            on_change=_sync_main_search_input,
         )
-        if typed_no != search_no:
-            st.session_state["estimate_no_search"] = typed_no
-            st.rerun()
+
+    search_no = clean_val(st.session_state.get("estimate_no_search", ""))
+    matched_estimates = filter_exact_estimate_no(all_estimates, search_no)
 
     if search_no and not matched_estimates:
         st.warning(
