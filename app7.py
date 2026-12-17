@@ -21,7 +21,7 @@ import streamlit as st
 # ==========================================
 # 1. ページ基本設定・フィールド定数（APPID: 51）
 # ==========================================
-st.set_page_config(page_title="見積書作成システム（APPID: 51・デバッグ可）", layout="wide")
+st.set_page_config(page_title="見積書作成システム（APPID: 51）", layout="wide")
 
 APP_ID = 51
 DEFAULT_POCKET_BASE_URL = "https://app070.at-pocket.com/arkf05_bb"
@@ -75,16 +75,17 @@ DEFAULT_COMPANY_INFO = {
 }
 
 
-def _get_pocket_config() -> tuple[str, str, str]:
+def _get_pocket_config() -> tuple[str, str]:
+    """
+    st.secrets から API キーとベース URL を取得する。
+    """
     api_key = ""
     base_url = DEFAULT_POCKET_BASE_URL
-    source_label = "未設定"
 
     try:
         for k in ("POCKET_API_KEY_51", "ATPOCKET_API_TOKEN_51"):
             if k in st.secrets and st.secrets[k]:
                 api_key = str(st.secrets[k]).strip()
-                source_label = f"Secrets:{k}"
                 break
 
         if not api_key and "pocket" in st.secrets:
@@ -93,7 +94,6 @@ def _get_pocket_config() -> tuple[str, str, str]:
                 for pk in ("api_key_51", "api_key", "API_KEY"):
                     if p_sec.get(pk):
                         api_key = str(p_sec.get(pk)).strip()
-                        source_label = f"Secrets:[pocket].{pk}"
                         break
 
         if not api_key:
@@ -104,7 +104,6 @@ def _get_pocket_config() -> tuple[str, str, str]:
             ):
                 if k in st.secrets and st.secrets[k]:
                     api_key = str(st.secrets[k]).strip()
-                    source_label = f"Secrets:{k}"
                     break
 
         if "pocket" in st.secrets and isinstance(st.secrets["pocket"], dict):
@@ -121,7 +120,7 @@ def _get_pocket_config() -> tuple[str, str, str]:
     except Exception:
         pass
 
-    return api_key, base_url.rstrip("/"), source_label
+    return api_key, base_url.rstrip("/")
 
 
 # ==========================================
@@ -175,7 +174,7 @@ def check_password():
     if st.session_state.get("authenticated", False):
         return True
 
-    st.title("🔒 見積書作成システム（APPID: 51・デバッグ可）")
+    st.title("🔒 見積書作成システム（APPID: 51）")
     pw = st.text_input("パスワードを入力してください", type="password")
     if st.button("ログイン"):
         try:
@@ -279,8 +278,6 @@ def _parse_response_records(
         rec_id = extract_record_id(item, rec_body)
         merged = {**item, **rec_body}
         merged["_recordId"] = rec_id
-        merged["_raw_record"] = item
-        merged["_raw_keys"] = sorted(list(merged.keys()))
 
         direct_url = clean_val(
             merged.get("accessUrl") or merged.get("accessEditUrl") or ""
@@ -392,8 +389,6 @@ def normalize_estimate_record(rec: dict) -> dict:
         "add_items": add_items,
         "estimate_total": estimate_total,
         "remarks": remarks,
-        "raw_keys": rec.get("_raw_keys", []),
-        "raw_record": rec.get("_raw_record", rec),
     }
 
 
@@ -405,16 +400,17 @@ def _build_direct_no_queries(target_no: str) -> list[str]:
     return queries
 
 
-def _fetch_records_impl(
+@st.cache_data(ttl=60, show_spinner=False)
+def _fetch_records_cached(
     api_key: str,
     base_url: str,
     app_id: int,
     target_no: str,
     max_records: int,
-) -> tuple[list[dict], str, bool, str]:
+) -> tuple[list[dict], bool]:
     if not api_key:
         raise RuntimeError(
-            "API キーが未設定です。サイドバーの「APIキー直接入力」に入れるか、Secrets に設定してください。"
+            "APIキーがシークレット（st.secrets）に設定されていません。"
         )
 
     clean_base = base_url.rstrip("/")
@@ -426,7 +422,6 @@ def _fetch_records_impl(
 
     matched_base_query = ""
     first_batch: list[dict] = []
-    last_status_info = ""
     found_200 = False
 
     clean_no = clean_val(target_no)
@@ -434,8 +429,6 @@ def _fetch_records_impl(
         for dq in _build_direct_no_queries(clean_no):
             test_q = f"{dq} limit 100 offset 0"
             resp = requests.get(url, headers=headers, params={"query": test_q}, timeout=25)
-            body_snippet = resp.text[:240].replace("\n", " ") if resp.text else ""
-            last_status_info = f"HTTP {resp.status_code} (query='{test_q}') {body_snippet}"
             if resp.status_code == 200:
                 found_200 = True
                 try:
@@ -459,8 +452,6 @@ def _fetch_records_impl(
         for fb_q in latest_order_candidates:
             test_q = f"{fb_q} limit 100 offset 0".strip()
             resp = requests.get(url, headers=headers, params={"query": test_q}, timeout=25)
-            body_snippet = resp.text[:240].replace("\n", " ") if resp.text else ""
-            last_status_info = f"HTTP {resp.status_code} (query='{test_q}') {body_snippet}"
             if resp.status_code == 200:
                 found_200 = True
                 try:
@@ -474,7 +465,7 @@ def _fetch_records_impl(
                     break
 
     if not found_200 or not first_batch:
-        return [], matched_base_query, False, last_status_info
+        return [], False
 
     collected: list[dict] = []
     limit = 100
@@ -513,60 +504,25 @@ def _fetch_records_impl(
             hit_limit = True
             break
 
-    return collected[:max_records], matched_base_query, hit_limit, last_status_info
-
-
-@st.cache_data(ttl=60, show_spinner=False)
-def _fetch_records_cached(
-    api_key: str,
-    base_url: str,
-    app_id: int,
-    target_no: str,
-    max_records: int,
-) -> tuple[list[dict], str, bool, str]:
-    return _fetch_records_impl(api_key, base_url, app_id, target_no, max_records)
+    return collected[:max_records], hit_limit
 
 
 def fetch_estimate_records(
-    override_api_key: str = "",
-    override_base_url: str = "",
     target_no: str = "",
     max_records: int = MAX_QUERY_RECORDS,
-    bypass_cache: bool = False,
-) -> tuple[list[dict], str, bool, str, str]:
-    secret_key, secret_base, secret_src = _get_pocket_config()
-    active_key = override_api_key.strip() or secret_key
-    active_base = (override_base_url.strip() or secret_base).rstrip("/")
-    key_source = "画面直接入力（最優先）" if override_api_key.strip() else secret_src
-
-    if bypass_cache:
-        raw_records, matched_q, hit_limit, status_info = _fetch_records_impl(
-            api_key=active_key,
-            base_url=active_base,
-            app_id=APP_ID,
-            target_no=clean_val(target_no),
-            max_records=max_records,
-        )
-    else:
-        raw_records, matched_q, hit_limit, status_info = _fetch_records_cached(
-            api_key=active_key,
-            base_url=active_base,
-            app_id=APP_ID,
-            target_no=clean_val(target_no),
-            max_records=max_records,
-        )
-
-    normalized = [normalize_estimate_record(r) for r in raw_records]
-    return normalized, matched_q, hit_limit, status_info, key_source
+) -> tuple[list[dict], bool]:
+    api_key, base_url = _get_pocket_config()
+    raw_records, hit_limit = _fetch_records_cached(
+        api_key=api_key,
+        base_url=base_url,
+        app_id=APP_ID,
+        target_no=clean_val(target_no),
+        max_records=max_records,
+    )
+    return [normalize_estimate_record(r) for r in raw_records], hit_limit
 
 
 def search_by_estimate_no(estimates: list[dict], target_no: str) -> tuple[list[dict], str]:
-    """
-    見積番号（field-2）で検索する。
-    1. 完全一致があればそれを返す
-    2. なければ部分一致（大文字小文字無視・前後空白除去）で返す
-    3. それでもなければ全件返す
-    """
     q = clean_val(target_no)
     if not q:
         return estimates, "all"
@@ -1476,13 +1432,13 @@ def generate_estimate_excel_bytes(estimates: list[dict], company_info: dict) -> 
 
 
 # ==========================================
-# 7. メイン UI（デバッグ情報＋見積番号検索）
+# 7. メイン UI
 # ==========================================
 def main():
     if not check_password():
         return
 
-    st.title("📑 見積書作成システム（A4縦・APPID: 51・デバッグ版）")
+    st.title("📑 見積書作成システム（A4縦・APPID: 51）")
 
     if st.session_state.get("_reset_no_search", False):
         st.session_state["estimate_no_search"] = ""
@@ -1493,37 +1449,22 @@ def main():
         st.session_state["estimate_no_search"] = qp_no
 
     current_search_no = clean_val(st.session_state.get("estimate_no_search", ""))
-    _, default_base_url, _ = _get_pocket_config()
 
     with st.sidebar:
-        st.header("🔑 APIキー直接入力テスト（APPID: 51）")
-        override_api_key = st.text_input(
-            "APIキー直接入力（入力時は最優先）",
-            value="",
-            type="password",
-            key="direct_pocket_api_key_51",
-            placeholder="空欄なら Secrets を使用",
-        ).strip()
-        override_base_url = st.text_input(
-            "ベースURL（必要時のみ変更）",
-            value=default_base_url,
-            key="direct_pocket_base_url_51",
-        ).strip()
-
-        bypass_cache = st.checkbox("キャッシュを使わず毎回API取得", value=False)
-        if st.button("🔄 ＠ポケットから最新データ再取得", type="primary", use_container_width=True):
+        st.header("🔄 データ更新")
+        if st.button("＠ポケットから最新データ再取得", type="primary", use_container_width=True):
             st.cache_data.clear()
             st.rerun()
 
         st.divider()
-        st.header("🔎 見積番号検索（field-2）")
+        st.header("🔎 見積番号検索")
         st.text_input(
-            "見積番号を入力",
+            "見積番号（field-2）",
             key="estimate_no_search",
             placeholder="例：2026-001",
         )
         if qp_no:
-            st.caption(f"URLパラメータ検出：`?no={qp_no}`")
+            st.caption(f"URLパラメータ：`?no={qp_no}`")
         if st.button("検索クリア（全件表示）", use_container_width=True):
             st.session_state["_reset_no_search"] = True
             st.rerun()
@@ -1544,41 +1485,23 @@ def main():
 
     try:
         with st.spinner("＠ポケット（APPID: 51）から見積データを取得中..."):
-            (
-                all_estimates,
-                used_query,
-                hit_limit,
-                status_info,
-                key_source,
-            ) = fetch_estimate_records(
-                override_api_key=override_api_key,
-                override_base_url=override_base_url,
+            all_estimates, hit_limit = fetch_estimate_records(
                 target_no=current_search_no,
                 max_records=MAX_QUERY_RECORDS,
-                bypass_cache=bypass_cache,
             )
     except Exception as e:
         st.error(f"データ取得に失敗しました：{e}")
         return
 
-    with st.expander("🛠️ デバッグ情報（API取得状態・クエリ・認証元）", expanded=True):
-        st.write(
-            {
-                "取得件数": len(all_estimates),
-                "実行クエリ": used_query or "—",
-                "取得上限到達(1000件)": hit_limit,
-                "認証キー元": key_source,
-                "最終API確認": status_info or "—",
-            }
+    if hit_limit:
+        st.warning(
+            f"取得件数が上限（{MAX_QUERY_RECORDS} 件）に達しました。見積番号を指定して絞り込んでください。"
         )
 
     if not all_estimates:
-        st.warning(
-            f"APPID: 51 から取得できる見積レコードがありません。（最終確認：{status_info or '応答なし'}）"
-        )
+        st.warning("APPID: 51 から取得できる見積レコードがありません。")
         return
 
-    # 見積番号検索
     st.markdown("### 📋 見積番号検索・レコード選択")
     col_s1, col_s2 = st.columns([2, 3])
     with col_s1:
@@ -1614,10 +1537,6 @@ def main():
         )
 
     selected_est = selectable_estimates[sel_idx]
-
-    with st.expander("🔎 選択レコードの生キー一覧・生JSONを確認", expanded=False):
-        st.write("**キー一覧:**", selected_est.get("raw_keys", []))
-        st.json(selected_est.get("raw_record", {}))
 
     output_scope = st.radio(
         "出力対象（PDF / Excel）",
