@@ -25,8 +25,9 @@ st.set_page_config(page_title="見積書作成システム（APPID: 51）", layo
 
 APP_ID = 51
 DEFAULT_SEARCH_NO = "260920"
+DEFAULT_MAX_FETCH = 300
+DEFAULT_WINDOW = 5
 
-# APPID: 48 と同じ方式でシークレットを取得
 if "pocket" in st.secrets:
     POCKET_API_KEY = str(st.secrets["pocket"].get("api_key", "")).strip()
     POCKET_BASE_URL = str(
@@ -158,7 +159,7 @@ def check_password():
 
 
 # ==========================================
-# 4. ＠ポケット API 連携（APPID: 48 準拠）
+# 4. ＠ポケット API 連携（最新順取得＋Python側絞り込み）
 # ==========================================
 def clean_val(val) -> str:
     if val is None:
@@ -236,16 +237,14 @@ def extract_order_numeric(order_str: str) -> int | None:
     return int(digits) if digits else None
 
 
-def sort_key_estimate_no(rec: dict):
-    raw = clean_val(rec.get(ESTIMATE_NO_FIELD, ""))
-    num = extract_order_numeric(raw)
-    rec_id_str = clean_val(rec.get("_recordId", ""))
-    rec_id = int(rec_id_str) if rec_id_str.isdigit() else 0
-    return (num if num is not None else -1, raw, rec_id)
+def _parse_response_records(data) -> list[dict]:
+    if isinstance(data, list):
+        raw_items = data
+    elif isinstance(data, dict):
+        raw_items = data.get("records", data.get("Data", data.get("Records", [])))
+    else:
+        raw_items = []
 
-
-def _parse_response_records(data: dict) -> list[dict]:
-    raw_items = data.get("records", data.get("Data", data.get("Records", [])))
     if not isinstance(raw_items, list):
         return []
 
@@ -270,18 +269,20 @@ def _parse_response_records(data: dict) -> list[dict]:
 def _run_query(url: str, headers: dict, query_str: str) -> list[dict]:
     resp = requests.get(url, headers=headers, params={"query": query_str}, timeout=20)
     if resp.status_code == 200:
-        return _parse_response_records(resp.json())
+        try:
+            return _parse_response_records(resp.json())
+        except Exception:
+            return []
     return []
 
 
 @st.cache_data(ttl=60, show_spinner=False)
-def search_surrounding_estimates(target_no: str, window: int = 5):
+def fetch_latest_records_ordered(max_fetch: int = DEFAULT_MAX_FETCH) -> tuple[list[dict], str]:
     """
-    APPID: 48 と同じ方式で、見積番号（field-2）で直接検索し、
-    その周辺（前後 window 件）を抽出して降順で返す。
+    最新順（order by recordId desc 優先）で最大 max_fetch 件を取得する。
     """
     if not POCKET_API_KEY:
-        raise RuntimeError("Secrets に [pocket] api_key が設定されていません。")
+        raise RuntimeError("Secrets に [pocket] api_key（または ATPOCKET_API_TOKEN）が設定されていません。")
 
     url = f"{POCKET_BASE_URL}/api/apps/{APP_ID}/records"
     headers = {
@@ -289,79 +290,110 @@ def search_surrounding_estimates(target_no: str, window: int = 5):
         "Accept": "application/json",
     }
 
-    q_clean = target_no.strip()
-    candidates = []
+    order_queries = [
+        "order by recordId desc",
+        "order by Id desc",
+        "",
+    ]
 
-    if q_clean:
-        target_num = extract_order_numeric(q_clean)
-        exact_queries = [f'{ESTIMATE_NO_FIELD} = "{q_clean}"']
-        if target_num is not None:
-            exact_queries.append(f"{ESTIMATE_NO_FIELD} = {target_num}")
-            exact_queries.append(f'{ESTIMATE_NO_FIELD} = "{target_num}"')
-
-        for eq in exact_queries:
-            found = _run_query(url, headers, f"{eq} limit 20 offset 0")
-            if found:
-                candidates.extend(found)
-                break
-
-        if candidates and target_num is not None:
-            low_n = max(0, target_num - 20)
-            high_n = target_num + 20
-            for rq in [
-                f"{ESTIMATE_NO_FIELD} >= {low_n} and {ESTIMATE_NO_FIELD} <= {high_n} order by {ESTIMATE_NO_FIELD} desc limit 100 offset 0",
-                f"{ESTIMATE_NO_FIELD} >= {low_n} and {ESTIMATE_NO_FIELD} <= {high_n} limit 100 offset 0",
-                f'{ESTIMATE_NO_FIELD} >= "{low_n}" and {ESTIMATE_NO_FIELD} <= "{high_n}" limit 100 offset 0',
-            ]:
-                more = _run_query(url, headers, rq)
-                if more:
-                    candidates.extend(more)
-                    break
-
-    if not candidates:
-        for fallback_q in [
-            "order by recordId desc limit 100 offset 0",
-            "order by Id desc limit 100 offset 0",
-            "limit 100 offset 0",
-        ]:
-            candidates = _run_query(url, headers, fallback_q)
-            if candidates:
-                break
-
+    collected: list[dict] = []
     seen = set()
-    unique_recs = []
-    for r in candidates:
-        key = r.get("_recordId") or clean_val(r.get(ESTIMATE_NO_FIELD, ""))
-        if not key or key in seen:
+    used_order = ""
+
+    for ord_q in order_queries:
+        first_limit = min(max_fetch, 100)
+        batch = _run_query(url, headers, f"{ord_q} limit {first_limit} offset 0".strip())
+        if not batch:
             continue
-        seen.add(key)
-        unique_recs.append(r)
 
-    if not unique_recs:
-        return [], 0
-
-    unique_recs.sort(key=sort_key_estimate_no, reverse=True)
-
-    center_idx = 0
-    if q_clean:
-        target_num = extract_order_numeric(q_clean)
-        found_idx = None
-        for idx, r in enumerate(unique_recs):
-            if clean_val(r.get(ESTIMATE_NO_FIELD, "")) == q_clean:
-                found_idx = idx
+        used_order = ord_q or "指定なし"
+        for r in batch:
+            k = r.get("_recordId") or clean_val(r.get(ESTIMATE_NO_FIELD, ""))
+            if k and k not in seen:
+                seen.add(k)
+                collected.append(r)
+            if len(collected) >= max_fetch:
                 break
-        if found_idx is None and target_num is not None:
-            for idx, r in enumerate(unique_recs):
-                if extract_order_numeric(r.get(ESTIMATE_NO_FIELD, "")) == target_num:
-                    found_idx = idx
-                    break
-        if found_idx is not None:
-            start_idx = max(0, found_idx - window)
-            end_idx = min(len(unique_recs), found_idx + window + 1)
-            sliced = unique_recs[start_idx:end_idx]
-            return sliced, found_idx - start_idx
 
-    return unique_recs, center_idx
+        offset = 100
+        while len(collected) < max_fetch and len(batch) == 100:
+            batch = _run_query(url, headers, f"{ord_q} limit 100 offset {offset}".strip())
+            if not batch:
+                break
+            for r in batch:
+                k = r.get("_recordId") or clean_val(r.get(ESTIMATE_NO_FIELD, ""))
+                if k and k not in seen:
+                    seen.add(k)
+                    collected.append(r)
+                if len(collected) >= max_fetch:
+                    break
+            offset += 100
+        break
+
+    return collected[:max_fetch], used_order
+
+
+def filter_estimates_in_python(
+    all_records: list[dict],
+    target_no: str,
+    window: int = DEFAULT_WINDOW,
+    only_matched: bool = False,
+) -> tuple[list[dict], int, str]:
+    """
+    最新順で取得済みの全レコードから、Python側で見積番号（field-2）を検索・絞り込みする。
+    戻り値: (表示対象レコード一覧, 初期選択インデックス, マッチ状態 'all'|'exact'|'numeric'|'partial'|'none')
+    """
+    q_clean = clean_val(target_no)
+    if not all_records:
+        return [], 0, "none"
+
+    if not q_clean:
+        return all_records, 0, "all"
+
+    target_num = extract_order_numeric(q_clean)
+
+    exact_indices = [
+        i for i, r in enumerate(all_records)
+        if clean_val(r.get(ESTIMATE_NO_FIELD, "")) == q_clean
+    ]
+    if exact_indices:
+        first_idx = exact_indices[0]
+        if only_matched:
+            matched_recs = [all_records[i] for i in exact_indices]
+            return matched_recs, 0, "exact"
+        start_idx = max(0, first_idx - window)
+        end_idx = min(len(all_records), first_idx + window + 1)
+        return all_records[start_idx:end_idx], first_idx - start_idx, "exact"
+
+    if target_num is not None:
+        num_indices = [
+            i for i, r in enumerate(all_records)
+            if extract_order_numeric(r.get(ESTIMATE_NO_FIELD, "")) == target_num
+        ]
+        if num_indices:
+            first_idx = num_indices[0]
+            if only_matched:
+                matched_recs = [all_records[i] for i in num_indices]
+                return matched_recs, 0, "numeric"
+            start_idx = max(0, first_idx - window)
+            end_idx = min(len(all_records), first_idx + window + 1)
+            return all_records[start_idx:end_idx], first_idx - start_idx, "numeric"
+
+    q_low = q_clean.lower()
+    partial_indices = [
+        i for i, r in enumerate(all_records)
+        if q_low in clean_val(r.get(ESTIMATE_NO_FIELD, "")).lower()
+    ]
+    if partial_indices:
+        first_idx = partial_indices[0]
+        if only_matched:
+            matched_recs = [all_records[i] for i in partial_indices]
+            return matched_recs, 0, "partial"
+        start_idx = max(0, first_idx - window)
+        end_idx = min(len(all_records), first_idx + window + 1)
+        return all_records[start_idx:end_idx], first_idx - start_idx, "partial"
+
+    return all_records, 0, "none"
 
 
 def _get_detail_rows(rec: dict) -> list[dict]:
@@ -1036,7 +1068,7 @@ def generate_estimate_excel_bytes(estimates: list[dict], company_info: dict) -> 
 
 
 # ==========================================
-# 7. メイン UI（APPID: 48 準拠）
+# 7. メイン UI（最新順取得＋Python側絞り込み）
 # ==========================================
 def main():
     if not check_password():
@@ -1047,14 +1079,30 @@ def main():
     url_no = st.query_params.get("no", "")
 
     with st.sidebar:
-        st.header("🔍 見積検索（＠ポケット）")
+        st.header("🔍 見積検索（Python側絞り込み）")
         estimate_query = st.text_input(
-            "見積番号を入力（前後5件を表示）",
+            "見積番号（field-2）を入力",
             value=url_no if url_no else DEFAULT_SEARCH_NO,
-            placeholder="例: 260920",
+            placeholder="例: 260920（空欄＝全件）",
         )
-        if st.button("🔄 再検索（キャッシュ更新）", type="primary", use_container_width=True):
+        only_matched = st.checkbox("一致レコードのみ表示（オフ＝前後含め選択）", value=False)
+        window_size = st.number_input(
+            "前後表示件数（ウィンドウ）",
+            min_value=1,
+            max_value=30,
+            value=DEFAULT_WINDOW,
+            step=1,
+        )
+        max_fetch = st.number_input(
+            "最新順の最大取得件数",
+            min_value=50,
+            max_value=1000,
+            value=DEFAULT_MAX_FETCH,
+            step=50,
+        )
+        if st.button("🔄 再取得・再検索", type="primary", use_container_width=True):
             st.cache_data.clear()
+            st.rerun()
 
         st.divider()
         st.header("🏢 見積作成者（右上配置）")
@@ -1071,17 +1119,36 @@ def main():
     }
 
     try:
-        with st.spinner("＠ポケット（APPID: 51）から見積データを取得中..."):
-            raw_records, default_idx = search_surrounding_estimates(estimate_query, window=5)
+        with st.spinner("＠ポケット（APPID: 51）から最新順でレコードを取得中..."):
+            all_records, used_order = fetch_latest_records_ordered(max_fetch=int(max_fetch))
     except Exception as e:
         st.error(f"データ取得に失敗しました：{e}")
         return
 
-    if not raw_records:
-        st.warning(f"APPID: 51 から見積番号「{estimate_query}」および周辺データを取得できませんでした。")
+    if not all_records:
+        st.warning("APPID: 51 から取得できる見積レコードがありません。")
         return
 
-    estimates = [normalize_estimate_record(r) for r in raw_records]
+    filtered_records, default_idx, match_state = filter_estimates_in_python(
+        all_records=all_records,
+        target_no=estimate_query,
+        window=int(window_size),
+        only_matched=only_matched,
+    )
+
+    st.caption(
+        f"最新順取得：{len(all_records)} 件（ソート：`{used_order}`） ／ 表示候補：{len(filtered_records)} 件"
+    )
+
+    if estimate_query.strip():
+        if match_state in ("exact", "numeric", "partial"):
+            st.success(f"見積番号「{estimate_query.strip()}」に一致するレコードが見つかりました。")
+        else:
+            st.info(
+                f"取得済み {len(all_records)} 件の中に「{estimate_query.strip()}」と一致するレコードはありませんでした。最新順一覧から選択できます。"
+            )
+
+    estimates = [normalize_estimate_record(r) for r in filtered_records]
     target_num = extract_order_numeric(estimate_query)
 
     options = []
@@ -1091,12 +1158,14 @@ def main():
             or (est["estimate_no"] == estimate_query.strip())
         )
         marker = "★ " if is_exact else ""
-        options.append(f"{marker}見積番号: {est['estimate_no'] or '-'} ｜ {est['customer']} ｜ {est['title1'] or est['title2']}")
+        options.append(
+            f"{marker}見積番号: {est['estimate_no'] or '-'} ｜ ID:{est['record_id'] or '-'} ｜ {est['customer']} ｜ {est['title1'] or est['title2']}"
+        )
 
     selected_idx = st.selectbox(
         f"出力する見積データを選択（計 {len(estimates)} 件表示）",
         range(len(options)),
-        index=default_idx,
+        index=min(default_idx, max(0, len(options) - 1)),
         format_func=lambda i: options[i],
     )
     selected_est = estimates[selected_idx]
