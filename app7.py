@@ -25,7 +25,7 @@ st.set_page_config(page_title="見積書作成システム（APPID: 51）", layo
 
 APP_ID = 51
 DEFAULT_POCKET_BASE_URL = "https://app070.at-pocket.com/arkf05_bb"
-MAX_QUERY_RECORDS = 500
+MAX_QUERY_RECORDS = 1000
 
 # 帳票フィールド定義
 ESTIMATE_NO_FIELD = "field-2"          # 見積番号（完全一致検索対象）
@@ -97,6 +97,7 @@ def _get_pocket_config() -> tuple[str, str]:
                 "POCKET_API_KEY",
                 "AT_POCKET_API_KEY",
                 "POCKET_API_KEY_51",
+                "POCKET_API_KEY_48",
             ):
                 if k in st.secrets and st.secrets[k]:
                     api_key = str(st.secrets[k]).strip()
@@ -237,7 +238,7 @@ def extract_record_id(item: dict, rec_body: dict) -> str:
 
 
 def _parse_response_records(
-    data: dict, base_url: str = DEFAULT_POCKET_BASE_URL
+    data: dict, base_url: str = DEFAULT_POCKET_BASE_URL, app_id: int = APP_ID
 ) -> list[dict]:
     raw_items = data.get("records", data.get("Data", data.get("Records", [])))
     if not isinstance(raw_items, list):
@@ -255,7 +256,7 @@ def _parse_response_records(
         merged = {**item, **rec_body}
         merged["_recordId"] = rec_id
         merged["_detail_url"] = (
-            f"{clean_base}/apps/{APP_ID}/records/{rec_id}/detail" if rec_id else ""
+            f"{clean_base}/apps/{app_id}/records/{rec_id}/detail" if rec_id else ""
         )
         parsed.append(merged)
     return parsed
@@ -362,14 +363,15 @@ def normalize_estimate_record(rec: dict) -> dict:
 
 
 @st.cache_data(ttl=60, show_spinner=False)
-def _fetch_estimate_records_cached(
+def _fetch_records_cached(
     api_key: str,
     base_url: str,
+    app_id: int,
     max_records: int,
-) -> tuple[list[dict], str, bool]:
+) -> tuple[list[dict], str, bool, str]:
     """
-    APPID: 48 成功事例と同じクエリフォールバック＋limit/offset ページングで
-    見積レコードを取得する。
+    APPID 48 成功事例と同じリクエスト条件・クエリ順（order by Id desc -> ""）および
+    limit 100 offset ... ページングで指定アプリのレコードを取得する。
     """
     if not api_key:
         raise RuntimeError(
@@ -377,33 +379,29 @@ def _fetch_estimate_records_cached(
         )
 
     clean_base = base_url.rstrip("/")
-    url = f"{clean_base}/api/apps/{APP_ID}/records"
+    url = f"{clean_base}/api/apps/{app_id}/records"
     headers = {
         "X-At-Pocket-API-Key": api_key,
         "Accept": "application/json",
     }
 
-    candidate_queries = [
-        f"order by {ESTIMATE_DATE_FIELD} desc, Id desc",
-        "order by Id desc",
-        "",
-    ]
-
     matched_base_query = ""
     first_batch: list[dict] = []
+    last_status_info = ""
 
-    for fb_q in candidate_queries:
+    for fb_q in ["order by Id desc", ""]:
         test_q = f"{fb_q} limit 100 offset 0".strip()
         resp = requests.get(url, headers=headers, params={"query": test_q}, timeout=25)
+        last_status_info = f"HTTP {resp.status_code} (query='{test_q}')"
         if resp.status_code == 200:
-            batch = _parse_response_records(resp.json(), base_url=clean_base)
+            batch = _parse_response_records(resp.json(), base_url=clean_base, app_id=app_id)
             if batch:
                 matched_base_query = fb_q
                 first_batch = batch
                 break
 
-    if not matched_base_query and not first_batch:
-        return [], "", False
+    if not matched_base_query:
+        return [], "", False, last_status_info
 
     collected: list[dict] = []
     limit = 100
@@ -417,13 +415,15 @@ def _fetch_estimate_records_cached(
             resp = requests.get(url, headers=headers, params={"query": paged_q}, timeout=25)
             if resp.status_code != 200:
                 break
-            current_batch = _parse_response_records(resp.json(), base_url=clean_base)
+            current_batch = _parse_response_records(
+                resp.json(), base_url=clean_base, app_id=app_id
+            )
 
         if not current_batch:
             break
 
         for r in current_batch:
-            collected.append(normalize_estimate_record(r))
+            collected.append(r)
             if len(collected) >= max_records:
                 hit_limit = True
                 break
@@ -436,21 +436,25 @@ def _fetch_estimate_records_cached(
             hit_limit = True
             break
 
-    return collected[:max_records], matched_base_query, hit_limit
+    return collected[:max_records], matched_base_query, hit_limit, last_status_info
 
 
 def fetch_estimate_records(
     max_records: int = MAX_QUERY_RECORDS,
-) -> tuple[list[dict], str, bool]:
+) -> tuple[list[dict], str, bool, str]:
     """
-    毎回最新 st.secrets から API キーとベース URL を取得して呼び出すラッパー。
+    毎回最新 st.secrets から API キーとベース URL を取得し、
+    APPID 48 と同じ条件で APPID 51 のレコードを取得して正規化する。
     """
     api_key, base_url = _get_pocket_config()
-    return _fetch_estimate_records_cached(
+    raw_records, matched_q, hit_limit, status_info = _fetch_records_cached(
         api_key=api_key,
         base_url=base_url,
+        app_id=APP_ID,
         max_records=max_records,
     )
+    normalized = [normalize_estimate_record(r) for r in raw_records]
+    return normalized, matched_q, hit_limit, status_info
 
 
 def filter_exact_estimate_no(estimates: list[dict], target_no: str) -> list[dict]:
@@ -1082,7 +1086,7 @@ def build_estimate_excel_block(
             ),
         )
 
-    detail_row_pt = DETAIL_ROW_HEIGHT_MM * 2.83465  # 8mm ≒ 22.68pt
+    detail_row_pt = DETAIL_ROW_HEIGHT_MM * 2.83465
     for idx_r in range(ROWS_PER_PAGE):
         rr = hdr_r + 1 + idx_r
         ws.row_dimensions[rr].height = detail_row_pt
@@ -1223,7 +1227,7 @@ def build_estimate_excel_block(
             )
 
     rem_r = bot_top + 2
-    rem_pt = REMARKS_BOX_HEIGHT_MM * 2.83465  # 30mm ≒ 85.0pt
+    rem_pt = REMARKS_BOX_HEIGHT_MM * 2.83465
     ws.row_dimensions[rem_r].height = max(rem_pt, 56)
 
     ws.merge_cells(start_row=rem_r, start_column=1, end_row=rem_r, end_column=3)
@@ -1409,7 +1413,7 @@ def main():
 
     try:
         with st.spinner("＠ポケット（APPID: 51）から見積データを取得中..."):
-            all_estimates, used_query, hit_limit = fetch_estimate_records(
+            all_estimates, used_query, hit_limit, status_info = fetch_estimate_records(
                 max_records=MAX_QUERY_RECORDS
             )
     except Exception as e:
@@ -1422,7 +1426,9 @@ def main():
         )
 
     if not all_estimates:
-        st.warning("APPID: 51 から取得できる見積レコードがありません。")
+        st.warning(
+            f"APPID: 51 から取得できる見積レコードがありません。（最終確認：{status_info or '応答なし'}）"
+        )
         return
 
     search_no = clean_val(st.session_state.get("estimate_no_search", current_search_no))
