@@ -716,6 +716,7 @@ def draw_estimate_page(
         fmt_num_or_raw(est["estimate_amount"], "¥") if is_last_page else "（次頁）",
     )
 
+    # 備考欄（文字色：黒 ink）
     rem_h = REMARKS_BOX_HEIGHT_MM * mm
     rem_y_bot = sub_y_bot - 2.0 * mm - rem_h
     rem_hdr_h = 5.0 * mm
@@ -732,7 +733,7 @@ def draw_estimate_page(
         rem_y_bot + rem_h - rem_hdr_h,
     )
 
-    c.setFillColor(navy)
+    c.setFillColor(ink)
     c.setFont(BOLD_FONT_NAME, 7.5)
     c.drawString(margin_x + 2.0 * mm, rem_y_bot + rem_h - 3.6 * mm, "備考")
 
@@ -753,6 +754,7 @@ def draw_estimate_page(
             r_txt,
         )
 
+    # 追加項目①〜③（文字色：黒 ink）
     add_labels = ["追加項目①", "追加項目②", "追加項目③"]
     add_row_h = 7.0 * mm
     add_name_w = right_w * 0.56
@@ -768,10 +770,9 @@ def draw_estimate_page(
         c.rect(right_x, y_b, right_w, add_row_h)
         c.line(right_x + add_name_w, r_curr_y, right_x + add_name_w, y_b)
 
-        c.setFillColor(navy)
+        c.setFillColor(ink)
         c.setFont(BOLD_FONT_NAME, 7.2)
         c.drawString(right_x + 1.5 * mm, y_b + 4.3 * mm, add_labels[i_a])
-        c.setFillColor(ink)
         c.setFont(FONT_NAME, 7.6)
         c.drawString(right_x + 1.5 * mm, y_b + 1.2 * mm, a_name[:22])
 
@@ -850,6 +851,7 @@ def build_estimate_excel_block(
     font_title = Font(name="Meiryo UI", size=15, bold=True, color="1E3A8A")
     font_cust = Font(name="Meiryo UI", size=11, bold=True, color="0F172A")
     font_bold = Font(name="Meiryo UI", size=8.5, bold=True, color="1E3A8A")
+    font_black_bold = Font(name="Meiryo UI", size=8.5, bold=True, color="0F172A")
     font_reg = Font(name="Meiryo UI", size=8.5, bold=False, color="0F172A")
     font_small = Font(name="Meiryo UI", size=7.8, bold=False, color="0F172A")
     font_total = Font(name="Meiryo UI", size=11, bold=True, color="1E3A8A")
@@ -957,7 +959,7 @@ def build_estimate_excel_block(
             for col_idx, key_n in [(2, "pages"), (3, "forms"), (4, "unit_price"), (5, "amount")]:
                 nv = parse_number(dr[key_n])
                 fmt_str = "#,##0" if isinstance(nv, int) else ("#,##0.##" if isinstance(nv, float) else None)
-                set_cell(rr, col_idx, val=nv if nv is not None else dr[key_n], font=font_bold if col_idx == 5 else font_reg, num_format=fmt_str, alignment=Alignment(horizontal="right", vertical="center"))
+                set_cell(rr, col_idx, val=nv if nv is not None else dr[key_n], font=font_black_bold if col_idx == 5 else font_reg, num_format=fmt_str, alignment=Alignment(horizontal="right", vertical="center"))
             set_cell(rr, 6, val=dr["note"], font=font_small, alignment=Alignment(horizontal="left", vertical="center"))
 
     bot_top = hdr_r + ROWS_PER_PAGE + 1
@@ -971,13 +973,14 @@ def build_estimate_excel_block(
 
     ubp_num = parse_number(est["unit_book_price"])
     eamt_num = parse_number(est["estimate_amount"])
-    set_cell(bot_top + 1, 1, val=(ubp_num if ubp_num is not None else est["unit_book_price"]) if is_last_page else "（次頁）", font=font_bold, num_format="¥#,##0.##" if (is_last_page and isinstance(ubp_num, (int, float))) else None, alignment=Alignment(horizontal="right", vertical="center"))
-    set_cell(bot_top + 1, 3, val=(eamt_num if eamt_num is not None else est["estimate_amount"]) if is_last_page else "（次頁）", font=font_bold, num_format="¥#,##0.##" if (is_last_page and isinstance(eamt_num, (int, float))) else None, alignment=Alignment(horizontal="right", vertical="center"))
+    set_cell(bot_top + 1, 1, val=(ubp_num if ubp_num is not None else est["unit_book_price"]) if is_last_page else "（次頁）", font=font_black_bold, num_format="¥#,##0.##" if (is_last_page and isinstance(ubp_num, (int, float))) else None, alignment=Alignment(horizontal="right", vertical="center"))
+    set_cell(bot_top + 1, 3, val=(eamt_num if eamt_num is not None else est["estimate_amount"]) if is_last_page else "（次頁）", font=font_black_bold, num_format="¥#,##0.##" if (is_last_page and isinstance(eamt_num, (int, float))) else None, alignment=Alignment(horizontal="right", vertical="center"))
 
     for rr in (bot_top, bot_top + 1):
         for cc in range(1, 4):
             set_cell(rr, cc, border=Border(top=med if rr == bot_top else thin, bottom=med if rr == bot_top + 1 else thin, left=med if cc == 1 else thin, right=med if cc == 3 else thin))
 
+    # 追加項目①〜③（文字色：黒）
     for i_a, a_lbl in enumerate(["追加項目①", "追加項目②", "追加項目③"]):
         ar = bot_top + i_a
         ws.row_dimensions[ar].height = max(ws.row_dimensions[ar].height or 16, 18)
@@ -985,10 +988,11 @@ def build_estimate_excel_block(
         a_name, a_amt = est["add_items"][i_a]
         set_cell(ar, 4, val=f"{a_lbl}：{a_name}" if a_name else a_lbl, font=font_small)
         amt_n = parse_number(a_amt)
-        set_cell(ar, 6, val=(amt_n if amt_n is not None else a_amt) if is_last_page else None, font=font_bold, num_format="¥#,##0.##" if (is_last_page and isinstance(amt_n, (int, float))) else None, alignment=Alignment(horizontal="right", vertical="center"))
+        set_cell(ar, 6, val=(amt_n if amt_n is not None else a_amt) if is_last_page else None, font=font_black_bold, num_format="¥#,##0.##" if (is_last_page and isinstance(amt_n, (int, float))) else None, alignment=Alignment(horizontal="right", vertical="center"))
         for cc in range(4, 7):
             set_cell(ar, cc, border=Border(top=med if i_a == 0 else thin, bottom=med if i_a == 2 else thin, left=med if cc == 4 else thin, right=med if cc == 6 else thin))
 
+    # 備考（文字色：黒）
     rem_r = bot_top + 2
     ws.row_dimensions[rem_r].height = max(REMARKS_BOX_HEIGHT_MM * 2.83465, 56)
     ws.merge_cells(start_row=rem_r, start_column=1, end_row=rem_r, end_column=3)
@@ -1055,7 +1059,7 @@ def generate_estimate_excel_bytes(estimates: list[dict], company_info: dict) -> 
 
 
 # ==========================================
-# 7. メイン UI（field-2 直接絞り込み・前後5件抽出）
+# 7. メイン UI（ヘッダー中心の簡潔プレビュー）
 # ==========================================
 def main():
     if not check_password():
@@ -1140,73 +1144,30 @@ def main():
     )
     target_estimates = [selected_est] if output_scope.startswith("選択した1件のみ") else estimates
 
+    # プレビュー確認（ヘッダー中心）
     st.divider()
     head_col1, head_col2 = st.columns([4, 1.5])
     with head_col1:
-        st.subheader("🖥️ プレビュー確認")
+        st.subheader("🖥️ プレビュー確認（ヘッダー）")
     with head_col2:
         if selected_est["detail_url"]:
             st.link_button("🔗 ＠ポケットで詳細を開く", selected_est["detail_url"], use_container_width=True)
 
     top_l, top_r = st.columns([3, 2])
     with top_l:
-        st.markdown(f"**見積番号（field-2）：** {selected_est['estimate_no'] or '—'}")
-        st.markdown(f"**顧客名（field-4）：** {selected_est['customer']} 御中")
-        st.markdown(f"**担当者様（field-45）：** {selected_est['contact'] or '—'}" + (" 様" if selected_est["contact"] else ""))
-        st.markdown(f"**見積日（field-1）：** {selected_est['estimate_date'] or '—'}")
-        st.markdown(f"**書名①（field-6）：** {selected_est['title1'] or '—'}")
-        st.markdown(f"**書名②（field-7）：** {selected_est['title2'] or '—'}")
+        st.markdown(f"**見積番号：** {selected_est['estimate_no'] or '—'} ｜ **見積日：** {selected_est['estimate_date'] or '—'}")
+        st.markdown(f"**顧客名：** {selected_est['customer']} 御中 ｜ **ご担当者様：** {selected_est['contact'] or '—'}")
+        st.markdown(f"**書名①：** {selected_est['title1'] or '—'} ｜ **書名②：** {selected_est['title2'] or '—'}")
     with top_r:
-        st.markdown(f"**会社名（右上配置）：** {company_info['name']}")
+        st.markdown(f"**作成元：** {company_info['name']}")
         st.caption(f"{company_info['zip']} {company_info['address']} {company_info['tel']}")
 
-    s_cols = st.columns(5)
-    s_cols[0].metric("判型（field-11）", selected_est["spec_format"] or "—")
-    s_cols[1].metric("品種（field-9）", selected_est["spec_kind"] or "—")
-    s_cols[2].metric("綴方（field-13）", selected_est["spec_binding"] or "—")
-    s_cols[3].metric("部数（field-14）", selected_est["spec_copies"] or "—")
-    s_cols[4].metric("総頁数（field-15）", selected_est["spec_pages"] or "—")
-
-    total_detail_rows = len(selected_est["details"])
-    est_pages = max(1, (total_detail_rows + ROWS_PER_PAGE - 1) // ROWS_PER_PAGE)
-    st.caption(f"明細行数（field-16）：{total_detail_rows} 行（1ページ18行・高さ8mm ／ 想定 {est_pages} ページ）")
-
-    if selected_est["details"]:
-        st.dataframe(
-            [
-                {
-                    "項目（field-16_3）": r["item"],
-                    "頁数（field-16_4）": r["pages"],
-                    "台数（field-16_5）": r["forms"],
-                    "単価（field-16_6）": r["unit_price"],
-                    "金額（field-16_7/8）": r["amount"],
-                    "摘要（field-16_9）": r["note"],
-                }
-                for r in selected_est["details"]
-            ],
-            use_container_width=True,
-            hide_index=True,
-        )
-    else:
-        st.info("明細テーブル（field-16）の行データはありません。")
-
-    b1, b2, b3 = st.columns(3)
-    b1.metric("1冊単価（field-33）", fmt_num_or_raw(selected_est["unit_book_price"], "¥") or "—")
-    b2.metric("見積金額（field-35 / 43 / 44）", fmt_num_or_raw(selected_est["estimate_amount"], "¥") or "—")
-    b3.metric("見積合計金額（field-37 / 43 / 44）", fmt_num_or_raw(selected_est["estimate_total"], "¥") or "—")
-
+    m1, m2, m3, m4 = st.columns(4)
+    m1.metric("部数 / 総頁", f"{selected_est['spec_copies'] or '—'} / {selected_est['spec_pages'] or '—'}")
+    m2.metric("1冊単価", fmt_num_or_raw(selected_est["unit_book_price"], "¥") or "—")
+    m3.metric("見積金額", fmt_num_or_raw(selected_est["estimate_amount"], "¥") or "—")
+    m4.metric("見積合計金額", fmt_num_or_raw(selected_est["estimate_total"], "¥") or "—")
     st.caption(TAX_NOTE_TEXT)
-    st.markdown("**追加項目（①〜③）：**")
-    st.write(
-        [
-            {"区分": f"追加項目{k}", "項目名": n, "金額": fmt_num_or_raw(a, "¥")}
-            for k, (n, a) in zip(["①", "②", "③"], selected_est["add_items"])
-            if n or a
-        ]
-        or "追加項目の入力はありません。"
-    )
-    st.markdown("**備考（field-38・帳票高さ3cm）：**")
-    st.text(selected_est["remarks"] or "—")
 
     st.divider()
     no_tag = selected_est["estimate_no"] or selected_est["record_id"] or "data"
