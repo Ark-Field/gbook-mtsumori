@@ -21,7 +21,7 @@ import streamlit as st
 # ==========================================
 # 1. ページ基本設定・定数（APPID: 48 準拠のシークレット読込）
 # ==========================================
-st.set_page_config(page_title="見積書作成システム（APPID: 51）", layout="wide")
+st.set_page_config(page_title="見積書作成", layout="wide")
 
 APP_ID = 51
 DEFAULT_SEARCH_NO = "260920"
@@ -145,7 +145,7 @@ def check_password():
     if st.session_state.get("authenticated", False):
         return True
 
-    st.title("🔒 見積書作成システム（APPID: 51）")
+    st.title("🔒 見積書作成")
     pw = st.text_input("パスワードを入力してください", type="password")
     if st.button("ログイン"):
         correct_pw = st.secrets.get("APP_PASSWORD", "gbook")
