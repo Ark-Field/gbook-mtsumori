@@ -1,16 +1,16 @@
+import json
 import requests
 import streamlit as st
 
-st.set_page_config(page_title="APPID: 51 フィールド調査ツール", layout="wide")
+st.set_page_config(page_title="APPID: 51 実データ格納構造ビューア", layout="wide")
 
 APP_ID = 51
-DEFAULT_POCKET_BASE_URL = "https://app070.at-pocket.com/arkf05_bb"
-TARGET_KEYWORD_DEFAULT = "260920"
+DEFAULT_BASE_URL = "https://app070.at-pocket.com/arkf05_bb"
 
 
 def _get_pocket_config() -> tuple[str, str, str]:
     api_key = ""
-    base_url = DEFAULT_POCKET_BASE_URL
+    base_url = DEFAULT_BASE_URL
     source = "未設定"
 
     try:
@@ -76,270 +76,114 @@ def _get_pocket_config() -> tuple[str, str, str]:
     return api_key, base_url.rstrip("/"), source
 
 
-def check_password() -> bool:
-    if st.session_state.get("auth_ok", False):
-        return True
-    st.title("🔒 APPID: 51 フィールド調査ツール")
-    pw = st.text_input("パスワード", type="password")
-    if st.button("ログイン"):
-        try:
-            correct_pw = st.secrets.get("APP_PASSWORD", "gbook")
-        except Exception:
-            correct_pw = "gbook"
-        if pw == correct_pw:
-            st.session_state["auth_ok"] = True
-            st.rerun()
-        else:
-            st.error("パスワードが正しくありません。")
-    return False
-
-
-def _extract_raw_list(data) -> list:
-    if isinstance(data, list):
-        return data
-    if isinstance(data, dict):
-        for key in ("records", "Data", "Records", "items", "Items"):
-            v = data.get(key)
-            if isinstance(v, list):
-                return v
-    return []
-
-
-def _flatten_records(data) -> list[dict]:
-    raw_items = _extract_raw_list(data)
-    out = []
-    for item in raw_items:
-        if not isinstance(item, dict):
-            continue
-        rec_body = item.get("record", {})
-        if not isinstance(rec_body, dict):
-            rec_body = {}
-        merged = {**item, **rec_body}
-        merged["_raw_item"] = item
-        out.append(merged)
-    return out
-
-
-def _stringify_val(val) -> str:
-    if val is None:
-        return ""
-    if isinstance(val, (dict, list)):
-        import json
-
-        return json.dumps(val, ensure_ascii=False)
-    return str(val)
-
-
-@st.cache_data(ttl=30, show_spinner=False)
-def fetch_latest_records(
-    api_key: str, base_url: str, app_id: int, max_records: int
-) -> tuple[list[dict], str, str]:
-    if not api_key:
-        raise RuntimeError("APIキーが Secrets から取得できませんでした。")
-
-    url = f"{base_url.rstrip('/')}/api/apps/{app_id}/records"
-    headers = {
-        "X-At-Pocket-API-Key": api_key,
-        "Accept": "application/json",
-    }
-
-    order_candidates = [
-        "order by Id desc",
-        "order by recordId desc",
-        "order by field-1 desc",
-        "order by createdAt desc",
-        "",
-    ]
-
-    used_order = ""
-    first_batch: list[dict] = []
-    last_info = ""
-
-    for ord_q in order_candidates:
-        q = f"{ord_q} limit 100 offset 0".strip()
-        resp = requests.get(url, headers=headers, params={"query": q}, timeout=25)
-        snippet = resp.text[:200].replace("\n", " ") if resp.text else ""
-        last_info = f"HTTP {resp.status_code} | query='{q}' | {snippet}"
-        if resp.status_code == 200:
-            try:
-                payload = resp.json()
-            except Exception:
-                payload = {}
-            batch = _flatten_records(payload)
-            if batch:
-                used_order = ord_q
-                first_batch = batch
-                break
-
-    if not first_batch:
-        return [], used_order, last_info
-
-    collected: list[dict] = []
-    limit = 100
-    offset = 0
-    current_batch = first_batch
-
-    while len(collected) < max_records:
-        if offset > 0:
-            q = f"{used_order} limit {limit} offset {offset}".strip()
-            resp = requests.get(url, headers=headers, params={"query": q}, timeout=25)
-            if resp.status_code != 200:
-                break
-            try:
-                payload = resp.json()
-            except Exception:
-                break
-            current_batch = _flatten_records(payload)
-
-        if not current_batch:
-            break
-
-        for r in current_batch:
-            collected.append(r)
-            if len(collected) >= max_records:
-                break
-
-        if len(collected) >= max_records or len(current_batch) < limit:
-            break
-
-        offset += limit
-
-    return collected[:max_records], used_order, last_info
-
-
-def find_matching_fields(rec: dict, keyword: str) -> list[tuple[str, str, str]]:
-    kw = keyword.strip()
-    if not kw:
-        return []
-    hits = []
-    for k, v in rec.items():
-        if k.startswith("_"):
-            continue
-        s = _stringify_val(v)
-        if kw in s:
-            match_type = "完全一致" if s.strip() == kw else "部分一致"
-            hits.append((k, match_type, s))
-    return hits
-
-
 def main():
-    if not check_password():
-        return
+    st.title("🔬 APPID: 51 実際のデータ格納構造ビューア")
 
-    st.title("🔍 APPID: 51 フィールド調査ツール（260920 特定用）")
-
-    api_key, base_url, key_src = _get_pocket_config()
+    secret_key, secret_base, key_src = _get_pocket_config()
 
     with st.sidebar:
-        st.header("検索・取得設定")
-        keyword = st.text_input("探す値（見積番号など）", value=TARGET_KEYWORD_DEFAULT)
-        max_recs = st.number_input(
-            "最大取得件数（1〜1000）",
-            min_value=1,
-            max_value=1000,
-            value=200,
-            step=50,
-        )
-        only_matched = st.checkbox("キーワードを含むレコードだけ表示", value=False)
-        if st.button("🔄 再取得（キャッシュクリア）", type="primary", use_container_width=True):
-            st.cache_data.clear()
-            st.rerun()
+        st.header("接続設定")
+        # 401切り分け用に一時入力も可能（空欄なら Secrets を使用）
+        manual_key = st.text_input(
+            "APIキー一時上書き（任意）",
+            value="",
+            type="password",
+            placeholder="空欄なら Secrets を使用",
+        ).strip()
+        base_url = st.text_input("Base URL", value=secret_base).strip().rstrip("/")
+        query_str = st.text_input("query パラメータ", value="limit 5 offset 0")
+        if st.button("📡 APIを取得して構造を見る", type="primary", use_container_width=True):
+            st.session_state["run_inspect"] = True
+
+    active_key = manual_key or secret_key
+    active_src = "画面一時入力" if manual_key else key_src
 
     st.caption(
-        f"Base URL: `{base_url}` ／ App ID: `{APP_ID}` ／ APIキー元: `{key_src}` ／ APIキー設定: `{'あり' if api_key else 'なし'}`"
+        f"Endpoint: `{base_url}/api/apps/{APP_ID}/records` ／ キー元: `{active_src}` ／ キー有無: `{'あり' if active_key else 'なし'}`"
     )
 
+    if not active_key:
+        st.warning("APIキーが未設定です。Secrets に設定するか、サイドバーの「APIキー一時上書き」に入力してください。")
+        return
+
+    resp = requests.get(
+        f"{base_url}/api/apps/{APP_ID}/records",
+        headers={"X-At-Pocket-API-Key": active_key, "Accept": "application/json"},
+        params={"query": query_str},
+        timeout=25,
+    )
+
+    st.markdown(f"### 1. HTTP 応答：`{resp.status_code}`")
     try:
-        with st.spinner("レコードを取得中..."):
-            records, used_order, last_info = fetch_latest_records(
-                api_key=api_key,
-                base_url=base_url,
-                app_id=APP_ID,
-                max_records=int(max_recs),
-            )
-    except Exception as e:
-        st.error(f"取得エラー：{e}")
+        payload = resp.json()
+    except Exception:
+        st.code(resp.text)
         return
 
-    st.info(
-        f"取得件数：**{len(records)} 件** ／ 使用ソート：`{used_order or '（指定なし）'}` ／ 最終API確認：{last_info}"
-    )
-
-    if not records:
-        st.warning("レコードが0件でした。APIキー権限・ベースURL・ソート順をご確認ください。")
+    if resp.status_code != 200:
+        st.error("APIエラーが返っています。キーの有効性や APPID 51 の権限をご確認ください。")
+        st.json(payload)
         return
 
-    # 全レコード横断でキーワード一致フィールドを集計
-    matched_entries = []
-    for idx, rec in enumerate(records):
-        hits = find_matching_fields(rec, keyword)
-        if hits:
-            matched_entries.append((idx, rec, hits))
-
-    st.markdown(f"### 🎯 「`{keyword}`」を含むレコードの検出結果：**{len(matched_entries)} 件**")
-    if matched_entries:
-        summary_rows = []
-        for idx, rec, hits in matched_entries:
-            rec_id = rec.get("recordId") or rec.get("Id") or rec.get("id") or f"index_{idx}"
-            hit_keys = ", ".join(f"{k}({m})" for k, m, _ in hits)
-            summary_rows.append(
-                {
-                    "取得順": idx,
-                    "recordId": rec_id,
-                    "一致フィールド": hit_keys,
-                    "field-1": _stringify_val(rec.get("field-1", "")),
-                    "field-2": _stringify_val(rec.get("field-2", "")),
-                    "field-4": _stringify_val(rec.get("field-4", "")),
-                }
-            )
-        st.dataframe(summary_rows, use_container_width=True, hide_index=True)
+    st.markdown("### 2. レスポンス外側の構造（トップレベルキー・型）")
+    if isinstance(payload, dict):
+        st.write({k: type(v).__name__ for k, v in payload.items()})
+        raw_list = None
+        for k in ("records", "Data", "Records", "items", "Items"):
+            if isinstance(payload.get(k), list):
+                raw_list = payload[k]
+                st.success(f"レコード配列キー：`{k}`（取得件数：{len(raw_list)} 件）")
+                break
+        if raw_list is None:
+            raw_list = []
+    elif isinstance(payload, list):
+        raw_list = payload
+        st.success(f"トップレベルが配列（取得件数：{len(raw_list)} 件）")
     else:
-        st.warning(
-            f"取得した {len(records)} 件の中には「{keyword}」が見つかりませんでした（1,000件より古いレコードにあるか、表記が異なる可能性があります）。"
+        raw_list = []
+        st.json(payload)
+
+    if not raw_list:
+        st.warning("レコード配列が空（0件）です。")
+        return
+
+    idx = st.selectbox(
+        "構造を確認するレコード番号（0が最新側）",
+        options=list(range(len(raw_list))),
+        format_func=lambda i: f"#{i}",
+    )
+    one_raw = raw_list[idx]
+
+    st.markdown(f"### 3. レコード `#{idx}` の生JSON（そのままの形）")
+    st.json(one_raw)
+
+    st.markdown(f"### 4. レコード `#{idx}` の全キー・値・型（`record` 内を展開して表示）")
+    rec_body = one_raw.get("record") if isinstance(one_raw, dict) and isinstance(one_raw.get("record"), dict) else {}
+    flat_items = []
+    if isinstance(one_raw, dict):
+        for k, v in one_raw.items():
+            if k == "record":
+                continue
+            flat_items.append((f"[外枠] {k}", v))
+        for k, v in rec_body.items():
+            flat_items.append((f"[record] {k}", v))
+
+    table_rows = []
+    for key_label, val in flat_items:
+        val_preview = (
+            json.dumps(val, ensure_ascii=False)
+            if isinstance(val, (dict, list))
+            else str(val) if val is not None else ""
         )
-
-    # 表示対象レコードの選択
-    if only_matched and matched_entries:
-        display_pool = [(idx, rec) for idx, rec, _ in matched_entries]
-    else:
-        display_pool = list(enumerate(records))
-
-    def _fmt_choice(item_tuple):
-        i, r = item_tuple
-        rid = r.get("recordId") or r.get("Id") or r.get("id") or ""
-        f1 = _stringify_val(r.get("field-1", ""))
-        f2 = _stringify_val(r.get("field-2", ""))
-        f4 = _stringify_val(r.get("field-4", ""))
-        mark = "★一致 " if find_matching_fields(r, keyword) else ""
-        return f"{mark}[#{i}] ID:{rid} ／ field-2:{f2 or '—'} ／ field-1:{f1 or '—'} ／ field-4:{f4 or '—'}"
-
-    chosen_idx, chosen_rec = st.selectbox(
-        "詳細を確認するレコードを選択",
-        options=display_pool,
-        format_func=_fmt_choice,
-    )
-
-    st.markdown(f"### 📋 レコード `[#{chosen_idx}]` の全 `field-*` 一覧")
-    rows = []
-    for k in sorted(chosen_rec.keys()):
-        if k.startswith("_"):
-            continue
-        v = chosen_rec[k]
-        s_val = _stringify_val(v)
-        is_hit = bool(keyword.strip() and keyword.strip() in s_val)
-        rows.append(
+        table_rows.append(
             {
-                "一致": "★" if is_hit else "",
-                "キー名": k,
-                "値": s_val,
-                "型": type(v).__name__,
+                "格納位置・キー": key_label,
+                "値（JSON/文字列）": val_preview,
+                "Python型": type(val).__name__,
             }
         )
 
-    st.dataframe(rows, use_container_width=True, hide_index=True)
-
-    with st.expander("🧾 このレコードの生JSONを表示", expanded=False):
-        st.json(chosen_rec.get("_raw_item", chosen_rec))
+    st.dataframe(table_rows, use_container_width=True, hide_index=True)
 
 
 if __name__ == "__main__":
