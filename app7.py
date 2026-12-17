@@ -19,16 +19,31 @@ import requests
 import streamlit as st
 
 # ==========================================
-# 1. ページ基本設定・フィールド定数（APPID: 51）
+# 1. ページ基本設定・定数（APPID: 48 準拠のシークレット読込）
 # ==========================================
 st.set_page_config(page_title="見積書作成システム（APPID: 51）", layout="wide")
 
 APP_ID = 51
-DEFAULT_POCKET_BASE_URL = "https://app070.at-pocket.com/arkf05_bb"
 DEFAULT_SEARCH_NO = "260920"
-MAX_QUERY_RECORDS = 1000
 
-# 帳票フィールド定義（実JSON準拠）
+# APPID: 48 と同じ方式でシークレットを取得
+if "pocket" in st.secrets:
+    POCKET_API_KEY = str(st.secrets["pocket"].get("api_key", "")).strip()
+    POCKET_BASE_URL = str(
+        st.secrets["pocket"].get("base_url", "https://app070.at-pocket.com/arkf05_bb")
+    ).strip().rstrip("/")
+else:
+    token_raw = st.secrets.get("ATPOCKET_API_TOKEN", "")
+    if isinstance(token_raw, dict):
+        POCKET_API_KEY = str(token_raw.get("api_key", "")).strip()
+        POCKET_BASE_URL = str(
+            token_raw.get("base_url", "https://app070.at-pocket.com/arkf05_bb")
+        ).strip().rstrip("/")
+    else:
+        POCKET_API_KEY = str(token_raw).strip()
+        POCKET_BASE_URL = "https://app070.at-pocket.com/arkf05_bb"
+
+# 帳票フィールド定義（APPID: 51 実JSON準拠）
 ESTIMATE_NO_FIELD = "field-2"          # 見積番号
 ESTIMATE_DATE_FIELD = "field-1"      # 見積日
 CUSTOMER_FIELD = "field-4"           # 顧客名
@@ -53,8 +68,8 @@ D_NOTE_FIELD = "field-16_9"          # 摘要
 
 UNIT_BOOK_PRICE_FIELD = "field-33"   # 1冊単価
 ESTIMATE_AMOUNT_FIELD = "field-35"   # 見積金額（1冊単価×部数）
-ESTIMATE_AMOUNT_ALT1 = "field-43"    # 金額候補①（実レコード確認用）
-ESTIMATE_AMOUNT_ALT2 = "field-44"    # 金額候補②（実レコード確認用）
+ESTIMATE_AMOUNT_ALT1 = "field-43"    # 金額候補①
+ESTIMATE_AMOUNT_ALT2 = "field-44"    # 金額候補②
 
 ADD1_NAME_FIELD = "field-18"         # 追加項目①
 ADD1_AMT_FIELD = "field-19"          # 追加項目① 金額
@@ -77,71 +92,6 @@ DEFAULT_COMPANY_INFO = {
     "address": "埼玉県入間郡三芳町北永井144-1",
     "tel": "TEL 049-259-9701",
 }
-
-
-def _get_pocket_config() -> tuple[str, str]:
-    """
-    st.secrets から API キーとベース URL を取得する。
-    [ATPOCKET_API_TOKEN] テーブル内の api_key / base_url にも対応。
-    """
-    api_key = ""
-    base_url = DEFAULT_POCKET_BASE_URL
-
-    try:
-        token_sec = st.secrets.get("ATPOCKET_API_TOKEN")
-        if isinstance(token_sec, dict):
-            api_key = str(
-                token_sec.get("api_key")
-                or token_sec.get("API_KEY")
-                or token_sec.get("token")
-                or ""
-            ).strip()
-            sec_base = str(
-                token_sec.get("base_url") or token_sec.get("BASE_URL") or ""
-            ).strip()
-            if sec_base:
-                base_url = sec_base
-        elif token_sec:
-            api_key = str(token_sec).strip()
-
-        if not api_key:
-            for k in ("POCKET_API_KEY_51", "ATPOCKET_API_TOKEN_51"):
-                v = st.secrets.get(k)
-                if isinstance(v, dict):
-                    api_key = str(v.get("api_key") or v.get("token") or "").strip()
-                elif v:
-                    api_key = str(v).strip()
-                if api_key:
-                    break
-
-        if not api_key and isinstance(st.secrets.get("pocket"), dict):
-            p_sec = st.secrets["pocket"]
-            for pk in ("api_key_51", "api_key", "API_KEY", "token"):
-                if p_sec.get(pk):
-                    api_key = str(p_sec.get(pk)).strip()
-                    break
-
-        if not api_key:
-            for k in ("POCKET_API_KEY", "AT_POCKET_API_KEY"):
-                if st.secrets.get(k):
-                    api_key = str(st.secrets.get(k)).strip()
-                    break
-
-        if isinstance(st.secrets.get("pocket"), dict):
-            b_from_sec = (
-                st.secrets["pocket"].get("base_url")
-                or st.secrets["pocket"].get("BASE_URL")
-                or ""
-            )
-            if str(b_from_sec).strip():
-                base_url = str(b_from_sec).strip()
-
-        if st.secrets.get("ATPOCKET_BASE_URL"):
-            base_url = str(st.secrets.get("ATPOCKET_BASE_URL")).strip()
-    except Exception:
-        pass
-
-    return api_key, base_url.rstrip("/")
 
 
 # ==========================================
@@ -189,7 +139,7 @@ FONT_NAME, BOLD_FONT_NAME = setup_japanese_font()
 
 
 # ==========================================
-# 3. パスワード認証
+# 3. パスワード認証（PW: gbook）
 # ==========================================
 def check_password():
     if st.session_state.get("authenticated", False):
@@ -198,10 +148,7 @@ def check_password():
     st.title("🔒 見積書作成システム（APPID: 51）")
     pw = st.text_input("パスワードを入力してください", type="password")
     if st.button("ログイン"):
-        try:
-            correct_pw = st.secrets.get("APP_PASSWORD", "gbook")
-        except Exception:
-            correct_pw = "gbook"
+        correct_pw = st.secrets.get("APP_PASSWORD", "gbook")
         if pw == correct_pw:
             st.session_state["authenticated"] = True
             st.rerun()
@@ -211,7 +158,7 @@ def check_password():
 
 
 # ==========================================
-# 4. ＠ポケット API 連携・正規化
+# 4. ＠ポケット API 連携（APPID: 48 準拠）
 # ==========================================
 def clean_val(val) -> str:
     if val is None:
@@ -260,10 +207,6 @@ def fmt_num_or_raw(val_str, prefix: str = "") -> str:
 
 
 def _pick_first_nonzero_or_present(*candidates) -> str:
-    """
-    候補フィールドのうち、数値として 0 より大きい値があれば優先し、
-    なければ空でない最初の文字列を返す。
-    """
     first_non_empty = ""
     for cand in candidates:
         s = clean_val(cand)
@@ -288,25 +231,24 @@ def extract_record_id(item: dict, rec_body: dict) -> str:
     return ""
 
 
-def _extract_raw_list(data) -> list:
-    if isinstance(data, list):
-        return data
-    if isinstance(data, dict):
-        for key in ("records", "Data", "Records", "items", "Items"):
-            v = data.get(key)
-            if isinstance(v, list):
-                return v
-    return []
+def extract_order_numeric(order_str: str) -> int | None:
+    digits = "".join(ch for ch in clean_val(order_str) if ch.isdigit())
+    return int(digits) if digits else None
 
 
-def _parse_response_records(
-    data, base_url: str = DEFAULT_POCKET_BASE_URL, app_id: int = APP_ID
-) -> list[dict]:
-    raw_items = _extract_raw_list(data)
-    if not raw_items:
+def sort_key_estimate_no(rec: dict):
+    raw = clean_val(rec.get(ESTIMATE_NO_FIELD, ""))
+    num = extract_order_numeric(raw)
+    rec_id_str = clean_val(rec.get("_recordId", ""))
+    rec_id = int(rec_id_str) if rec_id_str.isdigit() else 0
+    return (num if num is not None else -1, raw, rec_id)
+
+
+def _parse_response_records(data: dict) -> list[dict]:
+    raw_items = data.get("records", data.get("Data", data.get("Records", [])))
+    if not isinstance(raw_items, list):
         return []
 
-    clean_base = base_url.rstrip("/")
     parsed = []
     for item in raw_items:
         if not isinstance(item, dict):
@@ -317,18 +259,109 @@ def _parse_response_records(
         rec_id = extract_record_id(item, rec_body)
         merged = {**item, **rec_body}
         merged["_recordId"] = rec_id
-
-        direct_url = clean_val(
-            merged.get("accessUrl") or merged.get("accessEditUrl") or ""
+        merged["_detail_url"] = (
+            clean_val(merged.get("accessUrl") or merged.get("accessEditUrl") or "")
+            or (f"{POCKET_BASE_URL}/apps/{APP_ID}/records/{rec_id}/detail" if rec_id else "")
         )
-        if direct_url:
-            merged["_detail_url"] = direct_url
-        elif rec_id:
-            merged["_detail_url"] = f"{clean_base}/apps/{app_id}/records/{rec_id}/detail"
-        else:
-            merged["_detail_url"] = ""
         parsed.append(merged)
     return parsed
+
+
+def _run_query(url: str, headers: dict, query_str: str) -> list[dict]:
+    resp = requests.get(url, headers=headers, params={"query": query_str}, timeout=20)
+    if resp.status_code == 200:
+        return _parse_response_records(resp.json())
+    return []
+
+
+@st.cache_data(ttl=60, show_spinner=False)
+def search_surrounding_estimates(target_no: str, window: int = 5):
+    """
+    APPID: 48 と同じ方式で、見積番号（field-2）で直接検索し、
+    その周辺（前後 window 件）を抽出して降順で返す。
+    """
+    if not POCKET_API_KEY:
+        raise RuntimeError("Secrets に [pocket] api_key が設定されていません。")
+
+    url = f"{POCKET_BASE_URL}/api/apps/{APP_ID}/records"
+    headers = {
+        "X-At-Pocket-API-Key": POCKET_API_KEY,
+        "Accept": "application/json",
+    }
+
+    q_clean = target_no.strip()
+    candidates = []
+
+    if q_clean:
+        target_num = extract_order_numeric(q_clean)
+        exact_queries = [f'{ESTIMATE_NO_FIELD} = "{q_clean}"']
+        if target_num is not None:
+            exact_queries.append(f"{ESTIMATE_NO_FIELD} = {target_num}")
+            exact_queries.append(f'{ESTIMATE_NO_FIELD} = "{target_num}"')
+
+        for eq in exact_queries:
+            found = _run_query(url, headers, f"{eq} limit 20 offset 0")
+            if found:
+                candidates.extend(found)
+                break
+
+        if candidates and target_num is not None:
+            low_n = max(0, target_num - 20)
+            high_n = target_num + 20
+            for rq in [
+                f"{ESTIMATE_NO_FIELD} >= {low_n} and {ESTIMATE_NO_FIELD} <= {high_n} order by {ESTIMATE_NO_FIELD} desc limit 100 offset 0",
+                f"{ESTIMATE_NO_FIELD} >= {low_n} and {ESTIMATE_NO_FIELD} <= {high_n} limit 100 offset 0",
+                f'{ESTIMATE_NO_FIELD} >= "{low_n}" and {ESTIMATE_NO_FIELD} <= "{high_n}" limit 100 offset 0',
+            ]:
+                more = _run_query(url, headers, rq)
+                if more:
+                    candidates.extend(more)
+                    break
+
+    if not candidates:
+        for fallback_q in [
+            "order by recordId desc limit 100 offset 0",
+            "order by Id desc limit 100 offset 0",
+            "limit 100 offset 0",
+        ]:
+            candidates = _run_query(url, headers, fallback_q)
+            if candidates:
+                break
+
+    seen = set()
+    unique_recs = []
+    for r in candidates:
+        key = r.get("_recordId") or clean_val(r.get(ESTIMATE_NO_FIELD, ""))
+        if not key or key in seen:
+            continue
+        seen.add(key)
+        unique_recs.append(r)
+
+    if not unique_recs:
+        return [], 0
+
+    unique_recs.sort(key=sort_key_estimate_no, reverse=True)
+
+    center_idx = 0
+    if q_clean:
+        target_num = extract_order_numeric(q_clean)
+        found_idx = None
+        for idx, r in enumerate(unique_recs):
+            if clean_val(r.get(ESTIMATE_NO_FIELD, "")) == q_clean:
+                found_idx = idx
+                break
+        if found_idx is None and target_num is not None:
+            for idx, r in enumerate(unique_recs):
+                if extract_order_numeric(r.get(ESTIMATE_NO_FIELD, "")) == target_num:
+                    found_idx = idx
+                    break
+        if found_idx is not None:
+            start_idx = max(0, found_idx - window)
+            end_idx = min(len(unique_recs), found_idx + window + 1)
+            sliced = unique_recs[start_idx:end_idx]
+            return sliced, found_idx - start_idx
+
+    return unique_recs, center_idx
 
 
 def _get_detail_rows(rec: dict) -> list[dict]:
@@ -361,7 +394,7 @@ def _get_detail_rows(rec: dict) -> list[dict]:
     return rows
 
 
-def normalize_estimate_record(rec: dict, fetch_index: int = 0) -> dict:
+def normalize_estimate_record(rec: dict) -> dict:
     rec_id = clean_val(rec.get("_recordId", ""))
     estimate_no = clean_val(rec.get(ESTIMATE_NO_FIELD, ""))
     est_date = clean_val(rec.get(ESTIMATE_DATE_FIELD, ""))
@@ -386,18 +419,9 @@ def normalize_estimate_record(rec: dict, fetch_index: int = 0) -> dict:
     )
 
     add_items = [
-        (
-            clean_val(rec.get(ADD1_NAME_FIELD, "")),
-            clean_val(rec.get(ADD1_AMT_FIELD, "")),
-        ),
-        (
-            clean_val(rec.get(ADD2_NAME_FIELD, "")),
-            clean_val(rec.get(ADD2_AMT_FIELD, "")),
-        ),
-        (
-            clean_val(rec.get(ADD3_NAME_FIELD, "")),
-            clean_val(rec.get(ADD3_AMT_FIELD, "")),
-        ),
+        (clean_val(rec.get(ADD1_NAME_FIELD, "")), clean_val(rec.get(ADD1_AMT_FIELD, ""))),
+        (clean_val(rec.get(ADD2_NAME_FIELD, "")), clean_val(rec.get(ADD2_AMT_FIELD, ""))),
+        (clean_val(rec.get(ADD3_NAME_FIELD, "")), clean_val(rec.get(ADD3_AMT_FIELD, ""))),
     ]
 
     estimate_total = _pick_first_nonzero_or_present(
@@ -408,25 +432,9 @@ def normalize_estimate_record(rec: dict, fetch_index: int = 0) -> dict:
     )
     remarks = clean_val(rec.get(REMARKS_FIELD, ""))
 
-    pos_1based = fetch_index + 1
-    label_parts = [
-        p
-        for p in [
-            f"No.{estimate_no}" if estimate_no else (f"ID:{rec_id}" if rec_id else ""),
-            est_date,
-            customer,
-            title1 or title2,
-        ]
-        if p
-    ]
-    display_label = " ／ ".join(label_parts) if label_parts else f"見積レコード #{pos_1based}"
-
     return {
-        "fetch_index": fetch_index,
-        "pos_1based": pos_1based,
         "record_id": rec_id,
         "estimate_no": estimate_no,
-        "display_label": display_label,
         "detail_url": clean_val(rec.get("_detail_url", "")),
         "estimate_date": est_date,
         "customer": customer,
@@ -445,146 +453,6 @@ def normalize_estimate_record(rec: dict, fetch_index: int = 0) -> dict:
         "estimate_total": estimate_total,
         "remarks": remarks,
     }
-
-
-@st.cache_data(ttl=60, show_spinner=False)
-def _fetch_latest_records_cached(
-    api_key: str,
-    base_url: str,
-    app_id: int,
-    max_records: int,
-) -> tuple[list[dict], str, bool]:
-    if not api_key:
-        raise RuntimeError(
-            "APIキーがシークレット（st.secrets）に設定されていません。"
-        )
-
-    clean_base = base_url.rstrip("/")
-    url = f"{clean_base}/api/apps/{app_id}/records"
-    headers = {
-        "X-At-Pocket-API-Key": api_key,
-        "Accept": "application/json",
-    }
-
-    order_candidates = [
-        "order by recordId desc",
-        "order by Id desc",
-        f"order by {ESTIMATE_DATE_FIELD} desc",
-        "order by createdAt desc",
-        "",
-    ]
-
-    matched_order = ""
-    first_batch: list[dict] = []
-
-    for ord_q in order_candidates:
-        test_q = f"{ord_q} limit 100 offset 0".strip()
-        resp = requests.get(url, headers=headers, params={"query": test_q}, timeout=25)
-        if resp.status_code == 200:
-            try:
-                payload = resp.json()
-            except Exception:
-                payload = {}
-            batch = _parse_response_records(payload, base_url=clean_base, app_id=app_id)
-            if batch:
-                matched_order = ord_q
-                first_batch = batch
-                break
-
-    if not first_batch:
-        return [], matched_order, False
-
-    collected: list[dict] = []
-    limit = 100
-    offset = 0
-    hit_limit = False
-    current_batch = first_batch
-
-    while len(collected) < max_records:
-        if offset > 0:
-            paged_q = f"{matched_order} limit {limit} offset {offset}".strip()
-            resp = requests.get(url, headers=headers, params={"query": paged_q}, timeout=25)
-            if resp.status_code != 200:
-                break
-            try:
-                payload = resp.json()
-            except Exception:
-                break
-            current_batch = _parse_response_records(
-                payload, base_url=clean_base, app_id=app_id
-            )
-
-        if not current_batch:
-            break
-
-        for r in current_batch:
-            collected.append(r)
-            if len(collected) >= max_records:
-                hit_limit = True
-                break
-
-        if hit_limit or len(current_batch) < limit:
-            break
-
-        offset += limit
-        if offset >= max_records:
-            hit_limit = True
-            break
-
-    return collected[:max_records], matched_order, hit_limit
-
-
-def fetch_latest_estimate_records(
-    max_records: int = MAX_QUERY_RECORDS,
-) -> tuple[list[dict], str, bool]:
-    api_key, base_url = _get_pocket_config()
-    raw_records, matched_order, hit_limit = _fetch_latest_records_cached(
-        api_key=api_key,
-        base_url=base_url,
-        app_id=APP_ID,
-        max_records=max_records,
-    )
-    normalized = [
-        normalize_estimate_record(r, fetch_index=i) for i, r in enumerate(raw_records)
-    ]
-    return normalized, matched_order, hit_limit
-
-
-def filter_estimates_by_no(
-    estimates: list[dict], target_no: str
-) -> tuple[list[dict], str]:
-    q = clean_val(target_no)
-    if not q:
-        return estimates, "all"
-
-    exact = [e for e in estimates if clean_val(e.get("estimate_no", "")) == q]
-    if exact:
-        return exact, "exact"
-
-    q_low = q.lower()
-    partial = [
-        e for e in estimates if q_low in clean_val(e.get("estimate_no", "")).lower()
-    ]
-    if partial:
-        return partial, "partial"
-
-    return estimates, "none"
-
-
-def get_query_param_no() -> str:
-    try:
-        raw = st.query_params.get("no", "")
-        if isinstance(raw, list):
-            raw = raw[0] if raw else ""
-        return clean_val(raw)
-    except Exception:
-        return ""
-
-
-def _sync_main_search_input():
-    st.session_state["estimate_no_search"] = st.session_state.get(
-        "main_estimate_no_input", ""
-    )
 
 
 # ==========================================
@@ -917,11 +785,7 @@ def draw_estimate_page(
 
     c.setFillColor(navy)
     c.setFont(BOLD_FONT_NAME, 7.8)
-    c.drawRightString(
-        right_x + right_w,
-        tot_y_bot - 4.2 * mm,
-        TAX_NOTE_TEXT,
-    )
+    c.drawRightString(right_x + right_w, tot_y_bot - 4.2 * mm, TAX_NOTE_TEXT)
 
 
 def generate_estimate_pdf_bytes(estimates: list[dict], company_info: dict) -> bytes:
@@ -979,16 +843,7 @@ def build_estimate_excel_block(
     thin = Side(border_style="thin", color="64748B")
     med = Side(border_style="medium", color="1E3A8A")
 
-    def set_cell(
-        r_i,
-        c_i,
-        val=None,
-        font=None,
-        fill=None,
-        border=None,
-        alignment=None,
-        num_format=None,
-    ):
+    def set_cell(r_i, c_i, val=None, font=None, fill=None, border=None, alignment=None, num_format=None):
         cell = ws.cell(row=r_i, column=c_i)
         if val is not None and not isinstance(cell, MergedCell):
             cell.value = val
@@ -1006,410 +861,135 @@ def build_estimate_excel_block(
 
     r = start_row
     ws.merge_cells(start_row=r, start_column=1, end_row=r, end_column=3)
-    set_cell(
-        r,
-        1,
-        val="御 見 積 書",
-        font=font_title,
-        alignment=Alignment(horizontal="center", vertical="center"),
-    )
+    set_cell(r, 1, val="御 見 積 書", font=font_title, alignment=Alignment(horizontal="center", vertical="center"))
     ws.merge_cells(start_row=r, start_column=4, end_row=r, end_column=6)
     set_cell(
-        r,
-        4,
+        r, 4,
         val=f"見積No：{est['estimate_no'] or '—'} 見積日：{est['estimate_date'] or '—'} (Page {page_idx}/{total_pages})",
-        font=font_bold,
-        alignment=Alignment(horizontal="right", vertical="center"),
+        font=font_bold, alignment=Alignment(horizontal="right", vertical="center"),
     )
     ws.row_dimensions[r].height = 24
 
-    r2 = r + 1
-    r3 = r + 2
-    r4 = r + 3
+    r2, r3, r4 = r + 1, r + 2, r + 3
     ws.row_dimensions[r2].height = 20
     ws.row_dimensions[r3].height = 17
     ws.row_dimensions[r4].height = 17
 
     ws.merge_cells(start_row=r2, start_column=1, end_row=r2, end_column=3)
-    set_cell(
-        r2,
-        1,
-        val=f"{est['customer']}  御中",
-        font=font_cust,
-        alignment=Alignment(horizontal="left", vertical="center"),
-    )
+    set_cell(r2, 1, val=f"{est['customer']}  御中", font=font_cust, alignment=Alignment(horizontal="left", vertical="center"))
     for cc in range(1, 4):
         set_cell(r2, cc, border=Border(bottom=med))
 
     ws.merge_cells(start_row=r3, start_column=1, end_row=r3, end_column=3)
-    set_cell(
-        r3,
-        1,
-        val=f"ご担当者様：{est['contact']} 様" if est["contact"] else "ご担当者様：",
-        font=font_bold,
-        alignment=Alignment(horizontal="left", vertical="center"),
-    )
-
+    set_cell(r3, 1, val=f"ご担当者様：{est['contact']} 様" if est["contact"] else "ご担当者様：", font=font_bold)
     ws.merge_cells(start_row=r4, start_column=1, end_row=r4, end_column=3)
-    set_cell(
-        r4,
-        1,
-        val="下記の通り御見積申し上げます。",
-        font=font_small,
-        alignment=Alignment(horizontal="left", vertical="center"),
-    )
+    set_cell(r4, 1, val="下記の通り御見積申し上げます。", font=font_small)
 
     ws.merge_cells(start_row=r2, start_column=5, end_row=r2, end_column=6)
-    set_cell(
-        r2,
-        5,
-        val=company_info["name"],
-        font=font_bold,
-        alignment=Alignment(horizontal="left", vertical="center"),
-    )
+    set_cell(r2, 5, val=company_info["name"], font=font_bold)
     ws.merge_cells(start_row=r3, start_column=5, end_row=r3, end_column=6)
-    set_cell(
-        r3,
-        5,
-        val=f"{company_info.get('zip', '')} {company_info.get('address', '')}".strip(),
-        font=font_small,
-        alignment=Alignment(horizontal="left", vertical="center"),
-    )
+    set_cell(r3, 5, val=f"{company_info.get('zip', '')} {company_info.get('address', '')}".strip(), font=font_small)
     ws.merge_cells(start_row=r4, start_column=5, end_row=r4, end_column=6)
-    set_cell(
-        r4,
-        5,
-        val=company_info.get("tel", ""),
-        font=font_small,
-        alignment=Alignment(horizontal="left", vertical="center"),
-    )
+    set_cell(r4, 5, val=company_info.get("tel", ""), font=font_small)
 
-    t1_r = r4 + 1
-    t2_r = r4 + 2
+    t1_r, t2_r = r4 + 1, r4 + 2
     ws.row_dimensions[t1_r].height = 19
     ws.row_dimensions[t2_r].height = 19
 
-    for tr_idx, (t_lbl, t_val) in enumerate(
-        [("書名①", est["title1"]), ("書名②", est["title2"])]
-    ):
+    for tr_idx, (t_lbl, t_val) in enumerate([("書名①", est["title1"]), ("書名②", est["title2"])]):
         rr = t1_r + tr_idx
         ws.merge_cells(start_row=rr, start_column=2, end_row=rr, end_column=6)
-        set_cell(
-            rr,
-            1,
-            val=t_lbl,
-            font=font_bold,
-            fill=fill_soft,
-            alignment=Alignment(horizontal="center", vertical="center"),
-        )
-        set_cell(
-            rr,
-            2,
-            val=t_val,
-            font=font_bold,
-            alignment=Alignment(horizontal="left", vertical="center"),
-        )
+        set_cell(rr, 1, val=t_lbl, font=font_bold, fill=fill_soft, alignment=Alignment(horizontal="center", vertical="center"))
+        set_cell(rr, 2, val=t_val, font=font_bold, alignment=Alignment(horizontal="left", vertical="center"))
         for cc in range(1, 7):
-            set_cell(
-                rr,
-                cc,
-                border=Border(
-                    top=med if rr == t1_r else thin,
-                    bottom=med if rr == t2_r else thin,
-                    left=med if cc == 1 else thin,
-                    right=med if cc == 6 else thin,
-                ),
-            )
+            set_cell(rr, cc, border=Border(top=med if rr == t1_r else thin, bottom=med if rr == t2_r else thin, left=med if cc == 1 else thin, right=med if cc == 6 else thin))
 
-    sp_lbl_r = t2_r + 1
-    sp_val_r = t2_r + 2
+    sp_lbl_r, sp_val_r = t2_r + 1, t2_r + 2
     ws.row_dimensions[sp_lbl_r].height = 14
     ws.row_dimensions[sp_val_r].height = 18
-
     ws.merge_cells(start_row=sp_lbl_r, start_column=5, end_row=sp_lbl_r, end_column=6)
     ws.merge_cells(start_row=sp_val_r, start_column=5, end_row=sp_val_r, end_column=6)
 
-    spec_defs = [
-        (1, "判型", est["spec_format"]),
-        (2, "品種", est["spec_kind"]),
-        (3, "綴方", est["spec_binding"]),
-        (4, "部数", est["spec_copies"]),
-        (5, "総頁数", est["spec_pages"]),
-    ]
-    for c_i, s_l, s_v in spec_defs:
-        set_cell(
-            sp_lbl_r,
-            c_i,
-            val=s_l,
-            font=font_bold,
-            fill=fill_soft,
-            alignment=Alignment(horizontal="center", vertical="center"),
-        )
+    for c_i, s_l, s_v in [(1, "判型", est["spec_format"]), (2, "品種", est["spec_kind"]), (3, "綴方", est["spec_binding"]), (4, "部数", est["spec_copies"]), (5, "総頁数", est["spec_pages"])]:
+        set_cell(sp_lbl_r, c_i, val=s_l, font=font_bold, fill=fill_soft, alignment=Alignment(horizontal="center", vertical="center"))
         num_v = parse_number(s_v)
-        set_cell(
-            sp_val_r,
-            c_i,
-            val=num_v if num_v is not None else s_v,
-            font=font_bold,
-            num_format="#,##0" if isinstance(num_v, int) else ("#,##0.##" if isinstance(num_v, float) else None),
-            alignment=Alignment(horizontal="center", vertical="center"),
-        )
+        set_cell(sp_val_r, c_i, val=num_v if num_v is not None else s_v, font=font_bold, num_format="#,##0" if isinstance(num_v, int) else ("#,##0.##" if isinstance(num_v, float) else None), alignment=Alignment(horizontal="center", vertical="center"))
 
     for rr in (sp_lbl_r, sp_val_r):
         for cc in range(1, 7):
-            set_cell(
-                rr,
-                cc,
-                border=Border(
-                    top=med if rr == sp_lbl_r else thin,
-                    bottom=med if rr == sp_val_r else thin,
-                    left=med if cc == 1 else thin,
-                    right=med if cc == 6 else thin,
-                ),
-            )
+            set_cell(rr, cc, border=Border(top=med if rr == sp_lbl_r else thin, bottom=med if rr == sp_val_r else thin, left=med if cc == 1 else thin, right=med if cc == 6 else thin))
 
     hdr_r = sp_val_r + 1
     ws.row_dimensions[hdr_r].height = 18
-    headers = ["項目", "頁数", "台数", "単価", "金額", "摘要"]
-    for c_i, h_t in enumerate(headers, start=1):
-        set_cell(
-            hdr_r,
-            c_i,
-            val=h_t,
-            font=font_hdr_w,
-            fill=fill_hdr,
-            alignment=Alignment(horizontal="center", vertical="center"),
-            border=Border(
-                top=med,
-                bottom=med,
-                left=med if c_i == 1 else thin,
-                right=med if c_i == 6 else thin,
-            ),
-        )
+    for c_i, h_t in enumerate(["項目", "頁数", "台数", "単価", "金額", "摘要"], start=1):
+        set_cell(hdr_r, c_i, val=h_t, font=font_hdr_w, fill=fill_hdr, alignment=Alignment(horizontal="center", vertical="center"), border=Border(top=med, bottom=med, left=med if c_i == 1 else thin, right=med if c_i == 6 else thin))
 
     detail_row_pt = DETAIL_ROW_HEIGHT_MM * 2.83465
     for idx_r in range(ROWS_PER_PAGE):
         rr = hdr_r + 1 + idx_r
         ws.row_dimensions[rr].height = detail_row_pt
         r_fill = fill_zebra if idx_r % 2 == 1 else None
-
         for cc in range(1, 7):
-            set_cell(
-                rr,
-                cc,
-                font=font_reg,
-                fill=r_fill,
-                border=Border(
-                    top=thin,
-                    bottom=thin,
-                    left=med if cc == 1 else thin,
-                    right=med if cc == 6 else thin,
-                ),
-            )
+            set_cell(rr, cc, font=font_reg, fill=r_fill, border=Border(top=thin, bottom=thin, left=med if cc == 1 else thin, right=med if cc == 6 else thin))
 
         if idx_r < len(page_rows):
             dr = page_rows[idx_r]
-            set_cell(
-                rr,
-                1,
-                val=dr["item"],
-                font=font_reg,
-                alignment=Alignment(horizontal="left", vertical="center"),
-            )
-            for col_idx, key_n in [
-                (2, "pages"),
-                (3, "forms"),
-                (4, "unit_price"),
-                (5, "amount"),
-            ]:
+            set_cell(rr, 1, val=dr["item"], font=font_reg, alignment=Alignment(horizontal="left", vertical="center"))
+            for col_idx, key_n in [(2, "pages"), (3, "forms"), (4, "unit_price"), (5, "amount")]:
                 nv = parse_number(dr[key_n])
-                fmt_str = (
-                    "#,##0"
-                    if isinstance(nv, int)
-                    else ("#,##0.##" if isinstance(nv, float) else None)
-                )
-                set_cell(
-                    rr,
-                    col_idx,
-                    val=nv if nv is not None else dr[key_n],
-                    font=font_bold if col_idx == 5 else font_reg,
-                    num_format=fmt_str,
-                    alignment=Alignment(horizontal="right", vertical="center"),
-                )
-            set_cell(
-                rr,
-                6,
-                val=dr["note"],
-                font=font_small,
-                alignment=Alignment(horizontal="left", vertical="center"),
-            )
+                fmt_str = "#,##0" if isinstance(nv, int) else ("#,##0.##" if isinstance(nv, float) else None)
+                set_cell(rr, col_idx, val=nv if nv is not None else dr[key_n], font=font_bold if col_idx == 5 else font_reg, num_format=fmt_str, alignment=Alignment(horizontal="right", vertical="center"))
+            set_cell(rr, 6, val=dr["note"], font=font_small, alignment=Alignment(horizontal="left", vertical="center"))
 
     bot_top = hdr_r + ROWS_PER_PAGE + 1
     ws.row_dimensions[bot_top].height = 14
     ws.row_dimensions[bot_top + 1].height = 18
 
     ws.merge_cells(start_row=bot_top, start_column=1, end_row=bot_top, end_column=2)
-    ws.merge_cells(start_row=bot_top, start_column=3, end_row=bot_top, end_column=3)
     ws.merge_cells(start_row=bot_top + 1, start_column=1, end_row=bot_top + 1, end_column=2)
-    ws.merge_cells(start_row=bot_top + 1, start_column=3, end_row=bot_top + 1, end_column=3)
-
-    set_cell(
-        bot_top,
-        1,
-        val="小計 単価（1冊単価）",
-        font=font_bold,
-        fill=fill_soft,
-        alignment=Alignment(horizontal="center", vertical="center"),
-    )
-    set_cell(
-        bot_top,
-        3,
-        val="1冊単価×部数＝見積金額",
-        font=font_bold,
-        fill=fill_soft,
-        alignment=Alignment(horizontal="center", vertical="center"),
-    )
+    set_cell(bot_top, 1, val="小計 単価（1冊単価）", font=font_bold, fill=fill_soft, alignment=Alignment(horizontal="center", vertical="center"))
+    set_cell(bot_top, 3, val="1冊単価×部数＝見積金額", font=font_bold, fill=fill_soft, alignment=Alignment(horizontal="center", vertical="center"))
 
     ubp_num = parse_number(est["unit_book_price"])
     eamt_num = parse_number(est["estimate_amount"])
-    set_cell(
-        bot_top + 1,
-        1,
-        val=(ubp_num if ubp_num is not None else est["unit_book_price"])
-        if is_last_page
-        else "（次頁）",
-        font=font_bold,
-        num_format="¥#,##0.##" if (is_last_page and isinstance(ubp_num, (int, float))) else None,
-        alignment=Alignment(horizontal="right", vertical="center"),
-    )
-    set_cell(
-        bot_top + 1,
-        3,
-        val=(eamt_num if eamt_num is not None else est["estimate_amount"])
-        if is_last_page
-        else "（次頁）",
-        font=font_bold,
-        num_format="¥#,##0.##" if (is_last_page and isinstance(eamt_num, (int, float))) else None,
-        alignment=Alignment(horizontal="right", vertical="center"),
-    )
+    set_cell(bot_top + 1, 1, val=(ubp_num if ubp_num is not None else est["unit_book_price"]) if is_last_page else "（次頁）", font=font_bold, num_format="¥#,##0.##" if (is_last_page and isinstance(ubp_num, (int, float))) else None, alignment=Alignment(horizontal="right", vertical="center"))
+    set_cell(bot_top + 1, 3, val=(eamt_num if eamt_num is not None else est["estimate_amount"]) if is_last_page else "（次頁）", font=font_bold, num_format="¥#,##0.##" if (is_last_page and isinstance(eamt_num, (int, float))) else None, alignment=Alignment(horizontal="right", vertical="center"))
 
     for rr in (bot_top, bot_top + 1):
         for cc in range(1, 4):
-            set_cell(
-                rr,
-                cc,
-                border=Border(
-                    top=med if rr == bot_top else thin,
-                    bottom=med if rr == bot_top + 1 else thin,
-                    left=med if cc == 1 else thin,
-                    right=med if cc == 3 else thin,
-                ),
-            )
+            set_cell(rr, cc, border=Border(top=med if rr == bot_top else thin, bottom=med if rr == bot_top + 1 else thin, left=med if cc == 1 else thin, right=med if cc == 3 else thin))
 
-    add_labels = ["追加項目①", "追加項目②", "追加項目③"]
-    for i_a in range(3):
+    for i_a, a_lbl in enumerate(["追加項目①", "追加項目②", "追加項目③"]):
         ar = bot_top + i_a
         ws.row_dimensions[ar].height = max(ws.row_dimensions[ar].height or 16, 18)
         ws.merge_cells(start_row=ar, start_column=4, end_row=ar, end_column=5)
         a_name, a_amt = est["add_items"][i_a]
-        disp_a_lbl = f"{add_labels[i_a]}：{a_name}" if a_name else add_labels[i_a]
-        set_cell(
-            ar,
-            4,
-            val=disp_a_lbl,
-            font=font_small,
-            alignment=Alignment(horizontal="left", vertical="center"),
-        )
+        set_cell(ar, 4, val=f"{a_lbl}：{a_name}" if a_name else a_lbl, font=font_small)
         amt_n = parse_number(a_amt)
-        set_cell(
-            ar,
-            6,
-            val=(amt_n if amt_n is not None else a_amt) if is_last_page else None,
-            font=font_bold,
-            num_format="¥#,##0.##" if (is_last_page and isinstance(amt_n, (int, float))) else None,
-            alignment=Alignment(horizontal="right", vertical="center"),
-        )
+        set_cell(ar, 6, val=(amt_n if amt_n is not None else a_amt) if is_last_page else None, font=font_bold, num_format="¥#,##0.##" if (is_last_page and isinstance(amt_n, (int, float))) else None, alignment=Alignment(horizontal="right", vertical="center"))
         for cc in range(4, 7):
-            set_cell(
-                ar,
-                cc,
-                border=Border(
-                    top=med if i_a == 0 else thin,
-                    bottom=med if i_a == 2 else thin,
-                    left=med if cc == 4 else thin,
-                    right=med if cc == 6 else thin,
-                ),
-            )
+            set_cell(ar, cc, border=Border(top=med if i_a == 0 else thin, bottom=med if i_a == 2 else thin, left=med if cc == 4 else thin, right=med if cc == 6 else thin))
 
     rem_r = bot_top + 2
-    rem_pt = REMARKS_BOX_HEIGHT_MM * 2.83465
-    ws.row_dimensions[rem_r].height = max(rem_pt, 56)
-
+    ws.row_dimensions[rem_r].height = max(REMARKS_BOX_HEIGHT_MM * 2.83465, 56)
     ws.merge_cells(start_row=rem_r, start_column=1, end_row=rem_r, end_column=3)
-    set_cell(
-        rem_r,
-        1,
-        val=f"【備考】\n{est['remarks']}" if est["remarks"] else "【備考】",
-        font=font_small,
-        alignment=Alignment(horizontal="left", vertical="top", wrap_text=True),
-    )
+    set_cell(rem_r, 1, val=f"【備考】\n{est['remarks']}" if est["remarks"] else "【備考】", font=font_small, alignment=Alignment(horizontal="left", vertical="top", wrap_text=True))
     for cc in range(1, 4):
-        set_cell(
-            rem_r,
-            cc,
-            border=Border(
-                top=med,
-                bottom=med,
-                left=med if cc == 1 else thin,
-                right=med if cc == 3 else thin,
-            ),
-        )
+        set_cell(rem_r, cc, border=Border(top=med, bottom=med, left=med if cc == 1 else thin, right=med if cc == 3 else thin))
 
     tot_r = bot_top + 3
     ws.row_dimensions[tot_r].height = 24
     ws.merge_cells(start_row=tot_r, start_column=4, end_row=tot_r, end_column=5)
-    set_cell(
-        tot_r,
-        4,
-        val="見積合計金額",
-        font=font_bold,
-        fill=fill_soft,
-        alignment=Alignment(horizontal="center", vertical="center"),
-    )
+    set_cell(tot_r, 4, val="見積合計金額", font=font_bold, fill=fill_soft, alignment=Alignment(horizontal="center", vertical="center"))
     etot_n = parse_number(est["estimate_total"])
-    set_cell(
-        tot_r,
-        6,
-        val=(etot_n if etot_n is not None else est["estimate_total"])
-        if is_last_page
-        else "（次頁）",
-        font=font_total,
-        fill=fill_soft,
-        num_format="¥#,##0.##" if (is_last_page and isinstance(etot_n, (int, float))) else None,
-        alignment=Alignment(horizontal="right", vertical="center"),
-    )
+    set_cell(tot_r, 6, val=(etot_n if etot_n is not None else est["estimate_total"]) if is_last_page else "（次頁）", font=font_total, fill=fill_soft, num_format="¥#,##0.##" if (is_last_page and isinstance(etot_n, (int, float))) else None, alignment=Alignment(horizontal="right", vertical="center"))
     for cc in range(4, 7):
-        set_cell(
-            tot_r,
-            cc,
-            border=Border(
-                top=med,
-                bottom=med,
-                left=med if cc == 4 else thin,
-                right=med if cc == 6 else thin,
-            ),
-        )
+        set_cell(tot_r, cc, border=Border(top=med, bottom=med, left=med if cc == 4 else thin, right=med if cc == 6 else thin))
 
     note_r = tot_r + 1
     ws.row_dimensions[note_r].height = 16
     ws.merge_cells(start_row=note_r, start_column=1, end_row=note_r, end_column=6)
-    set_cell(
-        note_r,
-        1,
-        val=TAX_NOTE_TEXT,
-        font=font_bold,
-        alignment=Alignment(horizontal="right", vertical="center"),
-    )
+    set_cell(note_r, 1, val=TAX_NOTE_TEXT, font=font_bold, alignment=Alignment(horizontal="right", vertical="center"))
 
     return note_r
 
@@ -1420,41 +1000,21 @@ def generate_estimate_excel_bytes(estimates: list[dict], company_info: dict) -> 
     ws.title = "御見積書"
     ws.views.sheetView[0].showGridLines = True
 
-    col_widths = {
-        "A": 26,
-        "B": 12,
-        "C": 12,
-        "D": 15,
-        "E": 16,
-        "F": 24,
-    }
-    for col_l, w in col_widths.items():
+    for col_l, w in {"A": 26, "B": 12, "C": 12, "D": 15, "E": 16, "F": 24}.items():
         ws.column_dimensions[col_l].width = w
 
     page_blocks = []
     for est in estimates:
         rows = est["details"]
-        chunks = [
-            rows[i : i + ROWS_PER_PAGE] for i in range(0, len(rows), ROWS_PER_PAGE)
-        ] or [[]]
+        chunks = [rows[i : i + ROWS_PER_PAGE] for i in range(0, len(rows), ROWS_PER_PAGE)] or [[]]
         total_pages = len(chunks)
         for p_idx, chunk in enumerate(chunks, start=1):
             page_blocks.append((est, chunk, p_idx, total_pages, p_idx == total_pages))
 
     curr_row = 1
     total_sheets = max(1, len(page_blocks))
-
     for idx_b, (est, chunk, p_idx, total_pages, is_last_p) in enumerate(page_blocks):
-        end_r = build_estimate_excel_block(
-            ws=ws,
-            start_row=curr_row,
-            est=est,
-            company_info=company_info,
-            page_idx=p_idx,
-            total_pages=total_pages,
-            page_rows=chunk,
-            is_last_page=is_last_p,
-        )
+        end_r = build_estimate_excel_block(ws, curr_row, est, company_info, p_idx, total_pages, chunk, is_last_p)
         if idx_b < len(page_blocks) - 1:
             ws.row_breaks.append(Break(id=end_r))
             curr_row = end_r + 1
@@ -1467,9 +1027,7 @@ def generate_estimate_excel_bytes(estimates: list[dict], company_info: dict) -> 
     ws.page_setup.fitToWidth = 1
     ws.page_setup.fitToHeight = total_sheets
     ws.print_area = f"A1:F{curr_row}"
-    ws.page_margins = PageMargins(
-        left=0.35, right=0.35, top=0.35, bottom=0.35, header=0.1, footer=0.1
-    )
+    ws.page_margins = PageMargins(left=0.35, right=0.35, top=0.35, bottom=0.35, header=0.1, footer=0.1)
 
     out = io.BytesIO()
     wb.save(out)
@@ -1478,7 +1036,7 @@ def generate_estimate_excel_bytes(estimates: list[dict], company_info: dict) -> 
 
 
 # ==========================================
-# 7. メイン UI
+# 7. メイン UI（APPID: 48 準拠）
 # ==========================================
 def main():
     if not check_password():
@@ -1486,34 +1044,17 @@ def main():
 
     st.title("📑 見積書作成システム（A4縦・APPID: 51）")
 
-    if st.session_state.get("_reset_no_search", False):
-        st.session_state["estimate_no_search"] = ""
-        st.session_state["_reset_no_search"] = False
-
-    qp_no = get_query_param_no()
-    if "estimate_no_search" not in st.session_state:
-        st.session_state["estimate_no_search"] = qp_no if qp_no else DEFAULT_SEARCH_NO
-
-    current_search_no = clean_val(st.session_state.get("estimate_no_search", ""))
+    url_no = st.query_params.get("no", "")
 
     with st.sidebar:
-        st.header("🔄 データ更新")
-        if st.button("＠ポケットから最新データ再取得", type="primary", use_container_width=True):
-            st.cache_data.clear()
-            st.rerun()
-
-        st.divider()
-        st.header("🔎 見積番号検索")
-        st.text_input(
-            "見積番号（field-2）",
-            key="estimate_no_search",
-            placeholder="例：260920",
+        st.header("🔍 見積検索（＠ポケット）")
+        estimate_query = st.text_input(
+            "見積番号を入力（前後5件を表示）",
+            value=url_no if url_no else DEFAULT_SEARCH_NO,
+            placeholder="例: 260920",
         )
-        if qp_no:
-            st.caption(f"URLパラメータ：`?no={qp_no}`")
-        if st.button("検索クリア（全件表示）", use_container_width=True):
-            st.session_state["_reset_no_search"] = True
-            st.rerun()
+        if st.button("🔄 再検索（キャッシュ更新）", type="primary", use_container_width=True):
+            st.cache_data.clear()
 
         st.divider()
         st.header("🏢 見積作成者（右上配置）")
@@ -1531,89 +1072,61 @@ def main():
 
     try:
         with st.spinner("＠ポケット（APPID: 51）から見積データを取得中..."):
-            all_estimates, matched_order, hit_limit = fetch_latest_estimate_records(
-                max_records=MAX_QUERY_RECORDS,
-            )
+            raw_records, default_idx = search_surrounding_estimates(estimate_query, window=5)
     except Exception as e:
         st.error(f"データ取得に失敗しました：{e}")
         return
 
-    if not all_estimates:
-        st.warning("APPID: 51 から取得できる見積レコードがありません。")
+    if not raw_records:
+        st.warning(f"APPID: 51 から見積番号「{estimate_query}」および周辺データを取得できませんでした。")
         return
 
-    st.caption(
-        f"取得件数：{len(all_estimates)} 件（最新順：`{matched_order or '指定なし'}`）"
-        + (f" ※取得上限 {MAX_QUERY_RECORDS} 件到達" if hit_limit else "")
+    estimates = [normalize_estimate_record(r) for r in raw_records]
+    target_num = extract_order_numeric(estimate_query)
+
+    options = []
+    for est in estimates:
+        is_exact = (
+            (target_num is not None and extract_order_numeric(est["estimate_no"]) == target_num)
+            or (est["estimate_no"] == estimate_query.strip())
+        )
+        marker = "★ " if is_exact else ""
+        options.append(f"{marker}見積番号: {est['estimate_no'] or '-'} ｜ {est['customer']} ｜ {est['title1'] or est['title2']}")
+
+    selected_idx = st.selectbox(
+        f"出力する見積データを選択（計 {len(estimates)} 件表示）",
+        range(len(options)),
+        index=default_idx,
+        format_func=lambda i: options[i],
     )
-
-    st.markdown("### 📋 見積番号検索・レコード選択")
-    col_s1, col_s2 = st.columns([2, 3])
-    with col_s1:
-        st.text_input(
-            "見積番号（field-2）で検索（空欄＝全件）",
-            value=current_search_no,
-            key="main_estimate_no_input",
-            placeholder="例：260920",
-            on_change=_sync_main_search_input,
-        )
-
-    active_search_no = clean_val(st.session_state.get("estimate_no_search", ""))
-    selectable_estimates, match_mode = filter_estimates_by_no(
-        all_estimates, active_search_no
-    )
-
-    if active_search_no and match_mode == "none":
-        st.info(
-            f"見積番号「{active_search_no}」と一致するレコードが最新 {len(all_estimates)} 件に見つからなかったため、取得済み {len(all_estimates)} 件を表示しています。"
-        )
-    elif active_search_no and match_mode in ("exact", "partial"):
-        first_hit = selectable_estimates[0]
-        st.success(
-            f"見積番号「{active_search_no}」に {len(selectable_estimates)} 件ヒット（最新順 {first_hit['pos_1based']} 番目・recordId:{first_hit['record_id'] or '—'}）"
-        )
-
-    labels = [e["display_label"] for e in selectable_estimates]
-    with col_s2:
-        sel_idx = st.selectbox(
-            "対象の見積データを選択",
-            options=list(range(len(selectable_estimates))),
-            format_func=lambda idx: labels[idx],
-        )
-
-    selected_est = selectable_estimates[sel_idx]
+    selected_est = estimates[selected_idx]
 
     output_scope = st.radio(
         "出力対象（PDF / Excel）",
-        ["選択した1件のみ", f"表示中の {len(selectable_estimates)} 件を一括出力"],
+        ["選択した1件のみ", f"表示中の {len(estimates)} 件を一括出力"],
         horizontal=True,
     )
-    target_estimates = (
-        [selected_est] if output_scope.startswith("選択した1件のみ") else selectable_estimates
-    )
+    target_estimates = [selected_est] if output_scope.startswith("選択した1件のみ") else estimates
 
-    # プレビュー表示
     st.divider()
-    st.subheader("🖥️ プレビュー確認")
+    head_col1, head_col2 = st.columns([4, 1.5])
+    with head_col1:
+        st.subheader("🖥️ プレビュー確認")
+    with head_col2:
+        if selected_est["detail_url"]:
+            st.link_button("🔗 ＠ポケットで詳細を開く", selected_est["detail_url"], use_container_width=True)
 
     top_l, top_r = st.columns([3, 2])
     with top_l:
         st.markdown(f"**見積番号（field-2）：** {selected_est['estimate_no'] or '—'}")
         st.markdown(f"**顧客名（field-4）：** {selected_est['customer']} 御中")
-        st.markdown(
-            f"**担当者様（field-45）：** {selected_est['contact'] or '—'}"
-            + (" 様" if selected_est["contact"] else "")
-        )
+        st.markdown(f"**担当者様（field-45）：** {selected_est['contact'] or '—'}" + (" 様" if selected_est["contact"] else ""))
         st.markdown(f"**見積日（field-1）：** {selected_est['estimate_date'] or '—'}")
         st.markdown(f"**書名①（field-6）：** {selected_est['title1'] or '—'}")
         st.markdown(f"**書名②（field-7）：** {selected_est['title2'] or '—'}")
     with top_r:
         st.markdown(f"**会社名（右上配置）：** {company_info['name']}")
-        st.caption(
-            f"{company_info['zip']} {company_info['address']} {company_info['tel']}"
-        )
-        if selected_est["detail_url"]:
-            st.markdown(f"[＠ポケット詳細画面を開く]({selected_est['detail_url']})")
+        st.caption(f"{company_info['zip']} {company_info['address']} {company_info['tel']}")
 
     s_cols = st.columns(5)
     s_cols[0].metric("判型（field-11）", selected_est["spec_format"] or "—")
@@ -1624,9 +1137,7 @@ def main():
 
     total_detail_rows = len(selected_est["details"])
     est_pages = max(1, (total_detail_rows + ROWS_PER_PAGE - 1) // ROWS_PER_PAGE)
-    st.caption(
-        f"明細行数（field-16）：{total_detail_rows} 行（1ページ18行・高さ8mm ／ 想定 {est_pages} ページ）"
-    )
+    st.caption(f"明細行数（field-16）：{total_detail_rows} 行（1ページ18行・高さ8mm ／ 想定 {est_pages} ページ）")
 
     if selected_est["details"]:
         st.dataframe(
@@ -1648,18 +1159,9 @@ def main():
         st.info("明細テーブル（field-16）の行データはありません。")
 
     b1, b2, b3 = st.columns(3)
-    b1.metric(
-        "1冊単価（field-33）",
-        fmt_num_or_raw(selected_est["unit_book_price"], "¥") or "—",
-    )
-    b2.metric(
-        "見積金額（field-35 / 43 / 44）",
-        fmt_num_or_raw(selected_est["estimate_amount"], "¥") or "—",
-    )
-    b3.metric(
-        "見積合計金額（field-37 / 43 / 44）",
-        fmt_num_or_raw(selected_est["estimate_total"], "¥") or "—",
-    )
+    b1.metric("1冊単価（field-33）", fmt_num_or_raw(selected_est["unit_book_price"], "¥") or "—")
+    b2.metric("見積金額（field-35 / 43 / 44）", fmt_num_or_raw(selected_est["estimate_amount"], "¥") or "—")
+    b3.metric("見積合計金額（field-37 / 43 / 44）", fmt_num_or_raw(selected_est["estimate_total"], "¥") or "—")
 
     st.caption(TAX_NOTE_TEXT)
     st.markdown("**追加項目（①〜③）：**")
@@ -1674,7 +1176,6 @@ def main():
     st.markdown("**備考（field-38・帳票高さ3cm）：**")
     st.text(selected_est["remarks"] or "—")
 
-    # PDF / Excel ダウンロード
     st.divider()
     no_tag = selected_est["estimate_no"] or selected_est["record_id"] or "data"
     safe_name = (
