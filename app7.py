@@ -284,9 +284,16 @@ def _parse_response_records(
         merged = {**item, **rec_body}
         merged["_recordId"] = rec_id
         merged["_raw_keys"] = sorted(list(merged.keys()))
-        merged["_detail_url"] = (
-            f"{clean_base}/apps/{app_id}/records/{rec_id}/detail" if rec_id else ""
+
+        direct_url = clean_val(
+            merged.get("accessUrl") or merged.get("accessEditUrl") or ""
         )
+        if direct_url:
+            merged["_detail_url"] = direct_url
+        elif rec_id:
+            merged["_detail_url"] = f"{clean_base}/apps/{app_id}/records/{rec_id}/detail"
+        else:
+            merged["_detail_url"] = ""
         parsed.append(merged)
     return parsed
 
@@ -392,16 +399,25 @@ def normalize_estimate_record(rec: dict) -> dict:
     }
 
 
+def _build_direct_no_queries(target_no: str) -> list[str]:
+    esc = target_no.replace("\\", "\\\\").replace('"', '\\"')
+    queries = [f'{ESTIMATE_NO_FIELD} = "{esc}"']
+    if target_no.isdigit():
+        queries.append(f"{ESTIMATE_NO_FIELD} = {target_no}")
+    return queries
+
+
 @st.cache_data(ttl=60, show_spinner=False)
 def _fetch_records_cached(
     api_key: str,
     base_url: str,
     app_id: int,
+    target_no: str,
     max_records: int,
 ) -> tuple[list[dict], str, bool, str]:
     """
-    HTTP 200 で records 配列が返れば空扱いせず確実に採用し、
-    limit 100 offset ... ページングで指定アプリのレコードを取得する。
+    1. target_no（見積番号 field-2）指定時は API クエリで直接検索（1,000件の壁を回避）。
+    2. 全件取得時（または直接検索ヒットなし時）は最新順（Id / recordId / 見積日 field-1 / 作成日時 desc）を優先。
     """
     if not api_key:
         raise RuntimeError(
@@ -420,22 +436,49 @@ def _fetch_records_cached(
     last_status_info = ""
     found_200 = False
 
-    for fb_q in ["order by Id desc", ""]:
-        test_q = f"{fb_q} limit 100 offset 0".strip()
-        resp = requests.get(url, headers=headers, params={"query": test_q}, timeout=25)
-        body_snippet = resp.text[:200].replace("\n", " ") if resp.text else ""
-        last_status_info = f"HTTP {resp.status_code} (query='{test_q}') {body_snippet}"
-        if resp.status_code == 200:
-            found_200 = True
-            try:
-                payload = resp.json()
-            except Exception:
-                payload = {}
-            batch = _parse_response_records(payload, base_url=clean_base, app_id=app_id)
-            if batch:
-                matched_base_query = fb_q
-                first_batch = batch
-                break
+    clean_no = clean_val(target_no)
+    if clean_no:
+        for dq in _build_direct_no_queries(clean_no):
+            test_q = f"{dq} limit 100 offset 0"
+            resp = requests.get(url, headers=headers, params={"query": test_q}, timeout=25)
+            body_snippet = resp.text[:200].replace("\n", " ") if resp.text else ""
+            last_status_info = f"HTTP {resp.status_code} (query='{test_q}') {body_snippet}"
+            if resp.status_code == 200:
+                found_200 = True
+                try:
+                    payload = resp.json()
+                except Exception:
+                    payload = {}
+                batch = _parse_response_records(payload, base_url=clean_base, app_id=app_id)
+                if batch:
+                    matched_base_query = dq
+                    first_batch = batch
+                    break
+
+    if not first_batch:
+        latest_order_candidates = [
+            "order by Id desc",
+            "order by recordId desc",
+            f"order by {ESTIMATE_DATE_FIELD} desc",
+            "order by createdAt desc",
+            "",
+        ]
+        for fb_q in latest_order_candidates:
+            test_q = f"{fb_q} limit 100 offset 0".strip()
+            resp = requests.get(url, headers=headers, params={"query": test_q}, timeout=25)
+            body_snippet = resp.text[:200].replace("\n", " ") if resp.text else ""
+            last_status_info = f"HTTP {resp.status_code} (query='{test_q}') {body_snippet}"
+            if resp.status_code == 200:
+                found_200 = True
+                try:
+                    payload = resp.json()
+                except Exception:
+                    payload = {}
+                batch = _parse_response_records(payload, base_url=clean_base, app_id=app_id)
+                if batch:
+                    matched_base_query = fb_q
+                    first_batch = batch
+                    break
 
     if not found_200 or not first_batch:
         return [], matched_base_query, False, last_status_info
@@ -483,6 +526,7 @@ def _fetch_records_cached(
 def fetch_estimate_records(
     override_api_key: str = "",
     override_base_url: str = "",
+    target_no: str = "",
     max_records: int = MAX_QUERY_RECORDS,
 ) -> tuple[list[dict], str, bool, str, str]:
     """
@@ -497,6 +541,7 @@ def fetch_estimate_records(
         api_key=active_key,
         base_url=active_base,
         app_id=APP_ID,
+        target_no=clean_val(target_no),
         max_records=max_records,
     )
     normalized = [normalize_estimate_record(r) for r in raw_records]
@@ -1483,6 +1528,7 @@ def main():
             ) = fetch_estimate_records(
                 override_api_key=override_api_key,
                 override_base_url=override_base_url,
+                target_no=current_search_no,
                 max_records=MAX_QUERY_RECORDS,
             )
     except Exception as e:
@@ -1490,12 +1536,12 @@ def main():
         return
 
     st.caption(
-        f"取得件数：{len(all_estimates)} 件 ／ 認証キー元：{key_source} ／ 最終API確認：{status_info or '—'}"
+        f"取得件数：{len(all_estimates)} 件 ／ クエリ：`{used_query or '—'}` ／ 認証キー元：{key_source} ／ 最終API確認：{status_info or '—'}"
     )
 
     if hit_limit:
         st.warning(
-            f"取得件数が上限（{MAX_QUERY_RECORDS} 件）に達しました。必要に応じて上限値を調整してください。"
+            f"取得件数が上限（{MAX_QUERY_RECORDS} 件）に達しました。見積番号を指定するか上限値を調整してください。"
         )
 
     if not all_estimates:
