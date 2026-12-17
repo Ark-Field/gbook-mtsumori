@@ -75,40 +75,57 @@ DEFAULT_COMPANY_INFO = {
 }
 
 
-def _get_pocket_config() -> tuple[str, str]:
+def _get_pocket_config() -> tuple[str, str, str]:
     """
     毎回最新の st.secrets から API キーとベース URL を取得する。
+    戻り値: (api_key, base_url, source_label)
     """
     api_key = ""
     base_url = DEFAULT_POCKET_BASE_URL
+    source_label = "未設定"
 
     try:
-        if "pocket" in st.secrets:
+        for k in ("POCKET_API_KEY_51", "ATPOCKET_API_TOKEN_51"):
+            if k in st.secrets and st.secrets[k]:
+                api_key = str(st.secrets[k]).strip()
+                source_label = f"Secrets:{k}"
+                break
+
+        if not api_key and "pocket" in st.secrets:
             p_sec = st.secrets["pocket"]
             if isinstance(p_sec, dict):
-                api_key = str(p_sec.get("api_key") or p_sec.get("API_KEY") or "").strip()
-                base_url = str(
-                    p_sec.get("base_url") or p_sec.get("BASE_URL") or base_url
-                ).strip()
+                for pk in ("api_key_51", "api_key", "API_KEY"):
+                    if p_sec.get(pk):
+                        api_key = str(p_sec.get(pk)).strip()
+                        source_label = f"Secrets:[pocket].{pk}"
+                        break
 
         if not api_key:
             for k in (
                 "ATPOCKET_API_TOKEN",
                 "POCKET_API_KEY",
                 "AT_POCKET_API_KEY",
-                "POCKET_API_KEY_51",
-                "POCKET_API_KEY_48",
             ):
                 if k in st.secrets and st.secrets[k]:
                     api_key = str(st.secrets[k]).strip()
+                    source_label = f"Secrets:{k}"
                     break
+
+        if "pocket" in st.secrets and isinstance(st.secrets["pocket"], dict):
+            b_from_sec = (
+                st.secrets["pocket"].get("base_url")
+                or st.secrets["pocket"].get("BASE_URL")
+                or ""
+            )
+            if str(b_from_sec).strip():
+                base_url = str(b_from_sec).strip()
 
         if "ATPOCKET_BASE_URL" in st.secrets and st.secrets["ATPOCKET_BASE_URL"]:
             base_url = str(st.secrets["ATPOCKET_BASE_URL"]).strip()
     except Exception:
         pass
 
-    return api_key, base_url.rstrip("/")
+    return api_key, base_url.rstrip("/"), source_label
 
 
 # ==========================================
@@ -375,7 +392,7 @@ def _fetch_records_cached(
     """
     if not api_key:
         raise RuntimeError(
-            "Secrets に API キーが設定されていません（[pocket] の api_key または ATPOCKET_API_TOKEN を確認してください）。"
+            "API キーが未設定です。サイドバーの「APIキー直接入力」に入れるか、Secrets に設定してください。"
         )
 
     clean_base = base_url.rstrip("/")
@@ -392,7 +409,8 @@ def _fetch_records_cached(
     for fb_q in ["order by Id desc", ""]:
         test_q = f"{fb_q} limit 100 offset 0".strip()
         resp = requests.get(url, headers=headers, params={"query": test_q}, timeout=25)
-        last_status_info = f"HTTP {resp.status_code} (query='{test_q}')"
+        body_snippet = resp.text[:200].replace("\n", " ") if resp.text else ""
+        last_status_info = f"HTTP {resp.status_code} (query='{test_q}') {body_snippet}"
         if resp.status_code == 200:
             batch = _parse_response_records(resp.json(), base_url=clean_base, app_id=app_id)
             if batch:
@@ -440,21 +458,27 @@ def _fetch_records_cached(
 
 
 def fetch_estimate_records(
+    override_api_key: str = "",
+    override_base_url: str = "",
     max_records: int = MAX_QUERY_RECORDS,
-) -> tuple[list[dict], str, bool, str]:
+) -> tuple[list[dict], str, bool, str, str]:
     """
-    毎回最新 st.secrets から API キーとベース URL を取得し、
-    APPID 48 と同じ条件で APPID 51 のレコードを取得して正規化する。
+    直接入力があれば最優先し、なければ st.secrets から取得して APPID 51 のレコードを取得する。
+    戻り値: (normalized_records, matched_query, hit_limit, status_info, key_source)
     """
-    api_key, base_url = _get_pocket_config()
+    secret_key, secret_base, secret_src = _get_pocket_config()
+    active_key = override_api_key.strip() or secret_key
+    active_base = (override_base_url.strip() or secret_base).rstrip("/")
+    key_source = "画面直接入力（最優先）" if override_api_key.strip() else secret_src
+
     raw_records, matched_q, hit_limit, status_info = _fetch_records_cached(
-        api_key=api_key,
-        base_url=base_url,
+        api_key=active_key,
+        base_url=active_base,
         app_id=APP_ID,
         max_records=max_records,
     )
     normalized = [normalize_estimate_record(r) for r in raw_records]
-    return normalized, matched_q, hit_limit, status_info
+    return normalized, matched_q, hit_limit, status_info, key_source
 
 
 def filter_exact_estimate_no(estimates: list[dict], target_no: str) -> list[dict]:
@@ -1379,8 +1403,27 @@ def main():
         st.session_state["estimate_no_search"] = qp_no
 
     current_search_no = clean_val(st.session_state.get("estimate_no_search", ""))
+    _, default_base_url, _ = _get_pocket_config()
 
     with st.sidebar:
+        st.header("🔑 APIキー直接入力テスト（APPID: 51）")
+        override_api_key = st.text_input(
+            "APIキー直接入力（入力時は最優先）",
+            value="",
+            type="password",
+            key="direct_pocket_api_key_51",
+            placeholder="空欄なら Secrets を使用",
+        ).strip()
+        override_base_url = st.text_input(
+            "ベースURL（必要時のみ変更）",
+            value=default_base_url,
+            key="direct_pocket_base_url_51",
+        ).strip()
+
+        if st.button("🔄 ＠ポケットから最新データ再取得", type="primary", use_container_width=True):
+            st.cache_data.clear()
+
+        st.divider()
         st.header("🔎 見積番号検索（完全一致）")
         st.text_input(
             "見積番号（field-2）",
@@ -1400,10 +1443,6 @@ def main():
         comp_addr = st.text_input("住所", value=DEFAULT_COMPANY_INFO["address"])
         comp_tel = st.text_input("電話番号", value=DEFAULT_COMPANY_INFO["tel"])
 
-        st.divider()
-        if st.button("🔄 ＠ポケットから最新データ再取得", type="primary", use_container_width=True):
-            st.cache_data.clear()
-
     company_info = {
         "name": comp_name,
         "zip": comp_zip,
@@ -1413,12 +1452,22 @@ def main():
 
     try:
         with st.spinner("＠ポケット（APPID: 51）から見積データを取得中..."):
-            all_estimates, used_query, hit_limit, status_info = fetch_estimate_records(
-                max_records=MAX_QUERY_RECORDS
+            (
+                all_estimates,
+                used_query,
+                hit_limit,
+                status_info,
+                key_source,
+            ) = fetch_estimate_records(
+                override_api_key=override_api_key,
+                override_base_url=override_base_url,
+                max_records=MAX_QUERY_RECORDS,
             )
     except Exception as e:
         st.error(f"データ取得に失敗しました：{e}")
         return
+
+    st.caption(f"認証キー元：{key_source} ／ 最終API確認：{status_info or '—'}")
 
     if hit_limit:
         st.warning(
