@@ -514,7 +514,7 @@ def normalize_estimate_record(rec: dict) -> dict:
 
 
 # ==========================================
-# 5. PDF 生成（ReportLab：A4縦・明細下に頁数/台数/金額合計・次ページ繰越・備考3cm）
+# 5. PDF 生成（ReportLab：全テキスト黒 ink・明細下に頁数/台数/金額合計・次ページ繰越・備考3cm）
 # ==========================================
 def draw_estimate_page(
     c,
@@ -538,7 +538,7 @@ def draw_estimate_page(
     zebra_bg = colors.HexColor("#F8FAFC")
     ink = colors.HexColor("#0F172A")
 
-    c.setFillColor(navy)
+    c.setFillColor(ink)
     c.setFont(BOLD_FONT_NAME, 17)
     c.drawCentredString(page_w / 2, top_y - 6 * mm, "御 見 積 書")
 
@@ -570,7 +570,7 @@ def draw_estimate_page(
     c.drawString(margin_x, cust_y - 12.5 * mm, "下記の通り御見積申し上げます。")
 
     comp_x = margin_x + usable_w - 72 * mm
-    c.setFillColor(navy)
+    c.setFillColor(ink)
     c.setFont(BOLD_FONT_NAME, 10.5)
     c.drawString(comp_x, cust_y, company_info["name"])
     c.setFillColor(ink)
@@ -605,7 +605,7 @@ def draw_estimate_page(
         c.rect(margin_x, y_bot, usable_w, title_row_h)
         c.line(margin_x + label_w, y_top, margin_x + label_w, y_bot)
 
-        c.setFillColor(navy)
+        c.setFillColor(ink)
         c.setFont(BOLD_FONT_NAME, 8.2)
         c.drawCentredString(margin_x + label_w / 2, y_bot + 2.0 * mm, lbl_t)
 
@@ -637,7 +637,7 @@ def draw_estimate_page(
         c.rect(sx, spec_top - spec_h, sw, spec_h)
         c.line(sx, spec_top - sh_hdr, sx + sw, spec_top - sh_hdr)
 
-        c.setFillColor(navy)
+        c.setFillColor(ink)
         c.setFont(BOLD_FONT_NAME, 7.2)
         c.drawCentredString(sx + sw / 2, spec_top - sh_hdr + 1.2 * mm, s_lbl)
 
@@ -719,7 +719,7 @@ def draw_estimate_page(
 
         curr_y = y_bot
 
-    # 明細テーブル直下：頁数・台数・金額の合計行
+    # 明細テーブル直下：頁数・台数・金額の合計行（全テキスト黒 ink）
     sum_row_h = 6.2 * mm
     sum_y_bot = curr_y - sum_row_h
     c.setFillColor(soft_blue)
@@ -768,7 +768,7 @@ def draw_estimate_page(
     c.rect(margin_x, sub_y_bot, left_w, sub_box_h)
     c.line(margin_x + left_w / 2, bot_area_top, margin_x + left_w / 2, sub_y_bot)
 
-    c.setFillColor(navy)
+    c.setFillColor(ink)
     c.setFont(BOLD_FONT_NAME, 7.3)
     c.drawString(margin_x + 2.0 * mm, bot_area_top - 3.6 * mm, "小計 単価（1冊単価）")
     c.drawString(
@@ -866,7 +866,7 @@ def draw_estimate_page(
     c.setLineWidth(1.0)
     c.rect(right_x, tot_y_bot, right_w, tot_h)
 
-    c.setFillColor(navy)
+    c.setFillColor(ink)
     c.setFont(BOLD_FONT_NAME, 8.2)
     c.drawString(right_x + 2.5 * mm, tot_y_bot + tot_h - 4.0 * mm, "見積合計金額")
 
@@ -877,7 +877,7 @@ def draw_estimate_page(
         fmt_num_or_raw(est["estimate_total"], "¥") if is_last_page else "（次頁）",
     )
 
-    c.setFillColor(navy)
+    c.setFillColor(ink)
     c.setFont(BOLD_FONT_NAME, 7.8)
     c.drawRightString(right_x + right_w, tot_y_bot - 4.0 * mm, TAX_NOTE_TEXT)
 
