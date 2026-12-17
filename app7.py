@@ -247,18 +247,29 @@ def extract_record_id(item: dict, rec_body: dict) -> str:
     for src in (rec_body, item):
         if not isinstance(src, dict):
             continue
-        for key in ("Id", "id", "recordId", "record_id", "$id"):
+        for key in ("recordId", "record_id", "Id", "id", "$id", "uniqueId"):
             val = clean_val(src.get(key))
             if val:
                 return val
     return ""
 
 
+def _extract_raw_list(data) -> list:
+    if isinstance(data, list):
+        return data
+    if isinstance(data, dict):
+        for key in ("records", "Data", "Records", "items", "Items"):
+            v = data.get(key)
+            if isinstance(v, list):
+                return v
+    return []
+
+
 def _parse_response_records(
-    data: dict, base_url: str = DEFAULT_POCKET_BASE_URL, app_id: int = APP_ID
+    data, base_url: str = DEFAULT_POCKET_BASE_URL, app_id: int = APP_ID
 ) -> list[dict]:
-    raw_items = data.get("records", data.get("Data", data.get("Records", [])))
-    if not isinstance(raw_items, list):
+    raw_items = _extract_raw_list(data)
+    if not raw_items:
         return []
 
     clean_base = base_url.rstrip("/")
@@ -272,6 +283,7 @@ def _parse_response_records(
         rec_id = extract_record_id(item, rec_body)
         merged = {**item, **rec_body}
         merged["_recordId"] = rec_id
+        merged["_raw_keys"] = sorted(list(merged.keys()))
         merged["_detail_url"] = (
             f"{clean_base}/apps/{app_id}/records/{rec_id}/detail" if rec_id else ""
         )
@@ -290,7 +302,7 @@ def _get_detail_rows(rec: dict) -> list[dict]:
     for row_item in raw_sub:
         if not isinstance(row_item, dict):
             continue
-        r_body = row_item.get("record", row_item)
+        r_body = row_item.get("record", row_item.get("value", row_item))
         if isinstance(r_body, dict):
             rows.append(
                 {
@@ -376,6 +388,7 @@ def normalize_estimate_record(rec: dict) -> dict:
         "add_items": add_items,
         "estimate_total": estimate_total,
         "remarks": remarks,
+        "raw_keys": rec.get("_raw_keys", []),
     }
 
 
@@ -387,7 +400,7 @@ def _fetch_records_cached(
     max_records: int,
 ) -> tuple[list[dict], str, bool, str]:
     """
-    APPID 48 成功事例と同じリクエスト条件・クエリ順（order by Id desc -> ""）および
+    HTTP 200 で records 配列が返れば空扱いせず確実に採用し、
     limit 100 offset ... ページングで指定アプリのレコードを取得する。
     """
     if not api_key:
@@ -405,6 +418,7 @@ def _fetch_records_cached(
     matched_base_query = ""
     first_batch: list[dict] = []
     last_status_info = ""
+    found_200 = False
 
     for fb_q in ["order by Id desc", ""]:
         test_q = f"{fb_q} limit 100 offset 0".strip()
@@ -412,14 +426,19 @@ def _fetch_records_cached(
         body_snippet = resp.text[:200].replace("\n", " ") if resp.text else ""
         last_status_info = f"HTTP {resp.status_code} (query='{test_q}') {body_snippet}"
         if resp.status_code == 200:
-            batch = _parse_response_records(resp.json(), base_url=clean_base, app_id=app_id)
+            found_200 = True
+            try:
+                payload = resp.json()
+            except Exception:
+                payload = {}
+            batch = _parse_response_records(payload, base_url=clean_base, app_id=app_id)
             if batch:
                 matched_base_query = fb_q
                 first_batch = batch
                 break
 
-    if not matched_base_query:
-        return [], "", False, last_status_info
+    if not found_200 or not first_batch:
+        return [], matched_base_query, False, last_status_info
 
     collected: list[dict] = []
     limit = 100
@@ -433,8 +452,12 @@ def _fetch_records_cached(
             resp = requests.get(url, headers=headers, params={"query": paged_q}, timeout=25)
             if resp.status_code != 200:
                 break
+            try:
+                payload = resp.json()
+            except Exception:
+                break
             current_batch = _parse_response_records(
-                resp.json(), base_url=clean_base, app_id=app_id
+                payload, base_url=clean_base, app_id=app_id
             )
 
         if not current_batch:
@@ -464,7 +487,6 @@ def fetch_estimate_records(
 ) -> tuple[list[dict], str, bool, str, str]:
     """
     直接入力があれば最優先し、なければ st.secrets から取得して APPID 51 のレコードを取得する。
-    戻り値: (normalized_records, matched_query, hit_limit, status_info, key_source)
     """
     secret_key, secret_base, secret_src = _get_pocket_config()
     active_key = override_api_key.strip() or secret_key
@@ -1467,7 +1489,9 @@ def main():
         st.error(f"データ取得に失敗しました：{e}")
         return
 
-    st.caption(f"認証キー元：{key_source} ／ 最終API確認：{status_info or '—'}")
+    st.caption(
+        f"取得件数：{len(all_estimates)} 件 ／ 認証キー元：{key_source} ／ 最終API確認：{status_info or '—'}"
+    )
 
     if hit_limit:
         st.warning(
@@ -1516,6 +1540,9 @@ def main():
         )
 
     selected_est = selectable_estimates[sel_idx]
+
+    with st.expander("🔎 取得データの生キー一覧を確認（フィールド番号照合用）", expanded=False):
+        st.write(selected_est.get("raw_keys", []))
 
     output_scope = st.radio(
         "出力対象（PDF / Excel）",
