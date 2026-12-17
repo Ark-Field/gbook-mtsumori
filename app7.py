@@ -158,7 +158,7 @@ def check_password():
 
 
 # ==========================================
-# 4. ＠ポケット API 連携（先頭ゼロ・数値両対応／前後5件抽出）
+# 4. ＠ポケット API 連携（field-2 直接絞り込み・前後5件抽出）
 # ==========================================
 def clean_val(val) -> str:
     if val is None:
@@ -278,21 +278,16 @@ def _run_query(url: str, headers: dict, query_str: str) -> list[dict]:
     if resp.status_code == 200:
         try:
             return _parse_response_records(resp.json())
-        except Exception as e:
-            st.error(f"レスポンスJSONの解析に失敗しました: {e}")
+        except Exception:
             return []
-    st.warning(
-        f"＠ポケット API 応答エラー (HTTP {resp.status_code}) / query=`{query_str}` / {resp.text[:250]}"
-    )
     return []
 
 
 @st.cache_data(ttl=60, show_spinner=False)
 def search_surrounding_estimates(target_no: str, window: int = DEFAULT_WINDOW) -> tuple[list[dict], int]:
     """
-    成功事例（APPID: 48）と同じく field-2（見積番号）で直接絞り込み、
-    対象レコードの前後 window 件を抽出して降順で返す。
-    空欄の場合は最新順（order by Id desc）で先頭 window*2+1 件を返す。
+    field-2（見積番号）で直接絞り込み、対象レコードの前後 window 件を抽出して降順で返す。
+    空欄の場合は最新順（order by Id desc）で返す。
     """
     if not POCKET_API_KEY:
         raise RuntimeError("Secrets に [pocket] api_key（または ATPOCKET_API_TOKEN）が設定されていません。")
